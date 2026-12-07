@@ -1,0 +1,57 @@
+# Code Review – macOS aplikace pro obří PR
+
+Nativní (SwiftUI + AppKit) klient pro review obrovských GitHub PR, kde webové rozhraní nestačí
+(tisíce souborů a statisíce změněných řádků).
+
+## Spuštění
+
+```bash
+./scripts/bundle.sh && open build/CodeReview.app
+```
+
+Skript podepisuje identitou „Apple Development“ (nebo `CODESIGN_IDENTITY=…`), takže podpis je stabilní a v Klíčence stačí
+jednou zvolit **Vždy povolit**. Ad-hoc podpis by se měnil s každým buildem a Klíčenka by se ptala pořád dokola.
+
+Nastavení (⌘,):
+- **GitHub token**: classic PAT (`ghp_…`) se scope `repo`. Fine-grained tokeny musí schválit admin organizace, classic ne.
+  Pro SAML SSO ho autorizuješ sám: Settings → Developer settings → Tokens (classic) → *Configure SSO* → *Authorize*.
+  Když chybí, použije se `gh auth token`.
+- **Claude token**: `claude setup-token` → vložit. AI běží přes Claude Code CLI (`claude -p`, stream-json, `--resume`).
+
+## Jak to funguje
+
+- **Diff lokálně přes git**: blobless bare clone (`~/Library/Application Support/CodeReview/repos`), fetch `refs/pull/N/head`
+  a base větve, `git diff merge-base..head`. Žádný limit 3 000 souborů ani useknuté patche.
+- **Viewed stav** je vázaný na blob SHA souboru a uložený v JSON (`reviews/<owner>_<repo>_<n>.json`, atomický zápis).
+  Když se soubor po zobrazení změní, je oranžový („změněno od zobrazení“).
+- **Celý PR / Od mého zobrazení**: druhý režim ukazuje u už zobrazených souborů jen diff od zobrazené verze.
+- **Změny od komentáře**: u každého komentáře je uložená verze souboru, takže jde zobrazit, co autor změnil.
+- **Stejné změny**: hunky se stejnými +/− řádky se rozpoznají napříč soubory. Stačí zkontrolovat jeden a ostatní hromadně označit.
+- **Filtry souborů**: textový filtr umí víc výrazů najednou (všechny musí platit), glob (`*.swift`, `Modules/**/*View.swift`)
+  a vyloučení přes `!` (`!Tests`). Tlačítko *Typ* filtruje podle typu změny (přidané/změněné/smazané/přejmenované) a přípon
+  (jen vybrané / kromě vybraných). Vše vyfiltrované jde jedním klikem označit jako zobrazené / nezobrazené, s možností *Vrátit*.
+- **Skip vzory** (snapshoty, xcassets, generované soubory) jde hromadně označit jako zobrazené.
+- **AI**: Claude pracuje v checkoutu PR head a dostane `files.tsv`, `pr.diff` a `context.md`. Nálezy vrací v bloku `findings`,
+  ze kterého se otevře okno hromadného komentování.
+- **Review** se odesílá jako GitHub review (inline komentáře po dávkách 50). Řádky mimo diff odejdou jako komentáře k souboru.
+
+## Navigace v kódu (⌘-klik)
+
+Po načtení PR se na pozadí udělá checkout PR head a postaví se index Swift deklarací (typy, extensions, metody, properties,
+enum case). **⌘-klik** funguje jako v Xcode: na použití/volání otevře definici, na samotné deklaraci (`struct Foo`, `func bar`) ukáže použití. Při držení ⌘ se symboly, na které jde kliknout, podtrhnou. Když index ještě není hotový, náhled počká a otevře se sám. V náhledu jde dál
+⌘-klikat nebo dvojklikat, `⌘[` vrací zpět, k dispozici je *Najít použití* (git grep), *Ukázat v diffu* a *Otevřít v Xcode*.
+Je to rychlý index bez kompilátoru: lokální proměnné a symboly ze systémových frameworků nezná a u přetížených jmen nabídne
+seznam kandidátů (produkční zdrojáky před testy, dokumentací a demy).
+
+## Klávesy (v diffu)
+
+`j`/`k` další/předchozí soubor · `n` další nezobrazený · `v` viewed · `x` sbalit · `c` komentář k výběru · `a` zeptat se Clauda na výběr.
+Klik do čísel řádků = komentář, shift-klik = rozsah.
+
+## Testy
+
+```bash
+swift test                                              # unit testy
+CR_INTEGRATION=1 swift test --filter IntegrationTests   # veřejný PR z GitHubu
+CR_PERF_DIFF=/cesta/k/velkemu.diff swift test -c release --filter PerfTests
+```

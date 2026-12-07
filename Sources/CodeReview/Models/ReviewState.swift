@@ -1,0 +1,135 @@
+import Foundation
+
+struct ViewedEntry: Codable {
+    var versionKey: String
+    var oldBlob: String?
+    var newBlob: String?
+    var headSha: String
+    var date: Date
+}
+
+enum CommentStatus: String, Codable { case draft, posted }
+
+struct DraftComment: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var path: String
+    var line: Int
+    var startLine: Int?
+    var side: Side
+    var body: String
+    var createdAt = Date()
+    /// PR head and file version at the time of commenting – used for “what changed since my comment”.
+    var headSha: String
+    var oldBlob: String?
+    var newBlob: String?
+    var lineText: String
+    var status: CommentStatus = .draft
+    var githubId: Int?
+    var batchId: UUID?
+    var resolvedLocally = false
+}
+
+struct Finding: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var path: String
+    var line: Int
+    var endLine: Int?
+    var side: Side
+    var reason: String
+    var suggestedComment: String?
+
+    enum CodingKeys: String, CodingKey { case path, line, endLine, side, reason, suggestedComment }
+    init(path: String, line: Int, endLine: Int?, side: Side, reason: String, suggestedComment: String?) {
+        self.path = path; self.line = line; self.endLine = endLine; self.side = side
+        self.reason = reason; self.suggestedComment = suggestedComment
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        line = (try? c.decode(Int.self, forKey: .line)) ?? Int((try? c.decode(String.self, forKey: .line)) ?? "") ?? 1
+        endLine = try? c.decode(Int.self, forKey: .endLine)
+        side = (try? c.decode(Side.self, forKey: .side)) ?? .right
+        reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
+        suggestedComment = try? c.decode(String.self, forKey: .suggestedComment)
+    }
+}
+
+struct AIMessage: Codable, Identifiable, Hashable {
+    enum Role: String, Codable { case user, assistant, tool, error, info }
+    var id = UUID()
+    var role: Role
+    var text: String
+    var date = Date()
+    var findings: [Finding]?
+}
+
+struct Snapshot: Codable, Hashable {
+    var headSha: String
+    var date: Date
+}
+
+struct ReviewState: Codable {
+    var pr: PRRef
+    var title: String = ""
+    var viewed: [String: ViewedEntry] = [:]
+    var comments: [DraftComment] = []
+    var aiSessionId: String?
+    var aiMessages: [AIMessage] = []
+    var snapshots: [Snapshot] = []
+    var skipPatterns: [String] = ["**/__Snapshots__/**", "**/*.xcassets/**", "graph.json"]
+    var updatedAt = Date()
+}
+
+/// One JSON file per PR, written atomically (debounced) – survives crashes and restarts.
+final class ReviewStore {
+    let url: URL
+    private var pending: DispatchWorkItem?
+    private let queue = DispatchQueue(label: "review-store")
+
+    init(pr: PRRef) {
+        url = AppPaths.dir("reviews").appendingPathComponent(AppPaths.key(pr) + ".json")
+    }
+
+    func load(pr: PRRef) -> ReviewState {
+        guard let d = try? Data(contentsOf: url) else { return ReviewState(pr: pr) }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        if let s = try? dec.decode(ReviewState.self, from: d) { return s }
+        // Corrupted? keep a backup instead of losing progress.
+        try? FileManager.default.copyItem(at: url, to: url.appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970))"))
+        return ReviewState(pr: pr)
+    }
+
+    func save(_ state: ReviewState, immediately: Bool = false) {
+        pending?.cancel()
+        let url = self.url
+        let work = DispatchWorkItem {
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            enc.outputFormatting = [.sortedKeys]
+            if let d = try? enc.encode(state) { try? d.write(to: url, options: .atomic) }
+        }
+        pending = work
+        if immediately { queue.sync { work.perform() } } else { queue.asyncAfter(deadline: .now() + 0.05, execute: work) }
+    }
+}
+
+struct RecentPR: Codable, Identifiable, Hashable {
+    var ref: PRRef
+    var title: String
+    var opened: Date
+    var id: String { ref.id }
+}
+
+enum RecentPRs {
+    static func load() -> [RecentPR] {
+        guard let d = UserDefaults.standard.data(forKey: "recentPRs"),
+              let l = try? JSONDecoder().decode([RecentPR].self, from: d) else { return [] }
+        return l
+    }
+    static func add(_ r: RecentPR) {
+        var l = load().filter { $0.ref != r.ref }
+        l.insert(r, at: 0)
+        if let d = try? JSONEncoder().encode(Array(l.prefix(30))) { UserDefaults.standard.set(d, forKey: "recentPRs") }
+    }
+}

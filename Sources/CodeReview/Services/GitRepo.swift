@@ -1,0 +1,144 @@
+import Foundation
+
+enum AppPaths {
+    static let root: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let u = base.appendingPathComponent("CodeReview", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }()
+
+    static func dir(_ parts: String...) -> URL {
+        var u = root
+        for p in parts { u.appendPathComponent(p, isDirectory: true) }
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+
+    static func key(_ pr: PRRef) -> String { "\(pr.owner)_\(pr.repo)_\(pr.number)" }
+}
+
+/// A blobless bare clone of a GitHub repository, used to compute diffs locally
+/// (the GitHub API caps PR files at 3000 and truncates large patches).
+final class GitRepo {
+    let pr: PRRef
+    let token: String?
+    let gitDir: URL
+    let git: String
+
+    init(pr: PRRef, token: String?) {
+        self.pr = pr
+        self.token = token
+        gitDir = AppPaths.dir("repos", pr.owner).appendingPathComponent(pr.repo + ".git", isDirectory: true)
+        git = Shell.which("git") ?? "/usr/bin/git"
+    }
+
+    var headRef: String { "refs/cr/pr/\(pr.number)/head" }
+    var baseRef: String { "refs/cr/pr/\(pr.number)/base" }
+    var worktreeDir: URL { AppPaths.dir("worktrees", pr.owner, pr.repo).appendingPathComponent("pr-\(pr.number)", isDirectory: true) }
+
+    private var authEnv: [String: String] {
+        guard let token else { return ["GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/true"] }
+        let basic = Data("x-access-token:\(token)".utf8).base64EncodedString()
+        return [
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+            "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic \(basic)",
+            "GIT_ASKPASS": "/usr/bin/true",
+        ]
+    }
+
+    @discardableResult
+    func run(_ args: [String], cwd: URL? = nil, progress: ((String) -> Void)? = nil, check: Bool = true) async throws -> ShellResult {
+        let base = cwd == nil ? ["--git-dir", gitDir.path] : []
+        return try await Shell.run(git, ["-c", "core.quotePath=false"] + base + args, cwd: cwd, env: authEnv,
+                                   onStderrLine: progress, check: check)
+    }
+
+    func ensureRepo() async throws {
+        if FileManager.default.fileExists(atPath: gitDir.appendingPathComponent("HEAD").path) { return }
+        try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
+        try await Shell.run(git, ["init", "--bare", "-q", gitDir.path])
+        let cfg: [(String, String)] = [
+            ("remote.origin.url", "https://github.com/\(pr.owner)/\(pr.repo).git"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.partialclonefilter", "blob:none"),
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("gc.auto", "0"),
+            ("fetch.writeCommitGraph", "true"),
+        ]
+        for (k, v) in cfg { try await run(["config", k, v]) }
+    }
+
+    /// Fetches PR head + base branch. Returns (headSha, mergeBase).
+    func fetch(baseBranch: String, progress: @escaping (String) -> Void) async throws -> (head: String, mergeBase: String) {
+        try await ensureRepo()
+        try await run(["fetch", "--filter=blob:none", "--no-tags", "--progress", "--force", "origin",
+                       "+refs/pull/\(pr.number)/head:\(headRef)",
+                       "+refs/heads/\(baseBranch):\(baseRef)"], progress: progress)
+        let head = try await revParse(headRef)
+        let mb = try await run(["merge-base", baseRef, headRef]).string.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Keep every head we ever reviewed reachable (force-pushes would otherwise orphan them).
+        try? await run(["update-ref", "refs/cr/pr/\(pr.number)/snap/\(head)", head])
+        return (head, mb)
+    }
+
+    func revParse(_ ref: String) async throws -> String {
+        try await run(["rev-parse", ref]).string.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func hasObject(_ sha: String) async -> Bool {
+        (try? await run(["cat-file", "-e", sha + "^{commit}"], check: false).status) == 0
+    }
+
+    func diff(from: String, to: String, ignoreWhitespace: Bool, paths: [String] = [],
+              progress: ((String) -> Void)? = nil) async throws -> Data {
+        var args = ["-c", "diff.renameLimit=30000", "diff", "--full-index", "-M", "--no-color", "--no-ext-diff",
+                    "--no-textconv", "-U3"]
+        if ignoreWhitespace { args.append("-w") }
+        args += [from, to]
+        if !paths.isEmpty { args.append("--"); args += paths }
+        return try await run(args, progress: progress).stdout
+    }
+
+    /// Diff of two blobs (used for "changes since I viewed/commented").
+    func blobDiff(_ a: String?, _ b: String?, ignoreWhitespace: Bool) async throws -> Data {
+        let empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391" // empty blob
+        let lhs = (a == nil || a!.allSatisfy { $0 == "0" }) ? empty : a!
+        let rhs = (b == nil || b!.allSatisfy { $0 == "0" }) ? empty : b!
+        if lhs == empty || rhs == empty {
+            // make sure the empty blob exists locally
+            _ = try? await Shell.run(git, ["--git-dir", gitDir.path, "hash-object", "-w", "--stdin"], stdin: Data())
+        }
+        var args = ["diff", "--full-index", "--no-color", "--no-ext-diff", "-U3"]
+        if ignoreWhitespace { args.append("-w") }
+        return try await run(args + [lhs, rhs], check: false).stdout
+    }
+
+    func catFile(_ sha: String) async throws -> Data {
+        try await run(["cat-file", "blob", sha]).stdout
+    }
+
+    func show(_ commit: String, path: String) async throws -> String {
+        try await run(["show", "\(commit):\(path)"]).string
+    }
+
+    /// Checked-out working tree of the PR head – the AI agent works inside it.
+    func ensureWorktree(head: String, progress: @escaping (String) -> Void) async throws -> URL {
+        let wt = worktreeDir
+        if FileManager.default.fileExists(atPath: wt.appendingPathComponent(".git").path) {
+            let current = try? await Shell.run(git, ["rev-parse", "HEAD"], cwd: wt, env: authEnv).string
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if current != head {
+                try await Shell.run(git, ["checkout", "--detach", "--force", "-q", head], cwd: wt, env: authEnv, onStderrLine: progress)
+            }
+            return wt
+        }
+        try? FileManager.default.removeItem(at: wt)
+        try await run(["worktree", "prune"], check: false)
+        try await run(["worktree", "add", "--detach", "--force", wt.path, head], progress: progress)
+        return wt
+    }
+}
