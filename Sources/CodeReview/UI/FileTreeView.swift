@@ -58,7 +58,8 @@ struct FileTreeView: NSViewRepresentable {
         c.session = session
         if c.lastVersion != rowsVersion {
             c.lastVersion = rowsVersion
-            if c.visibleKey != session.visible { c.rebuild() } else { c.refreshVisibleRows() }
+            // key by paths: after a compare-mode switch the same indices can point to different files
+            if c.visibleKey != Coordinator.key(for: session) { c.rebuild() } else { c.refreshVisibleRows() }
         }
         if c.lastCurrent != currentFile {
             c.lastCurrent = currentFile
@@ -74,13 +75,20 @@ struct FileTreeView: NSViewRepresentable {
         var collapsedDirs = Set<String>()
         var lastVersion = -1
         var lastCurrent: Int?
-        var visibleKey: [Int] = []
+        var visibleKey = 0
+
+        @MainActor static func key(for s: ReviewSession) -> Int {
+            var h = Hasher()
+            h.combine(s.files.count)
+            for i in s.visible { h.combine(i); h.combine(s.files[i].path) }
+            return h.finalize()
+        }
         private var programmatic = false
 
         init(session: ReviewSession) { self.session = session }
 
         @MainActor func rebuild() {
-            visibleKey = session.visible
+            visibleKey = Self.key(for: session)
             let r = TreeNode(name: "", dirPath: "")
             nodeForFile = [:]
             var dirs: [String: TreeNode] = ["": r]
@@ -180,9 +188,8 @@ struct FileTreeView: NSViewRepresentable {
             let v = (outlineView.makeView(withIdentifier: id, owner: nil) as? TreeCellView) ?? {
                 let c = TreeCellView(); c.identifier = id; return c
             }()
-            v.node = item as? TreeNode
             v.coordinator = self
-            v.needsDisplay = true
+            if let node = item as? TreeNode { MainActor.assumeIsolated { v.configure(node, session: session) } }
             return v
         }
 
@@ -241,89 +248,119 @@ struct FileTreeView: NSViewRepresentable {
     }
 }
 
+/// Sidebar row built from standard AppKit controls. (It used to draw its text by hand; inside the vibrant
+/// source-list that path crashed in CoreText – "attempt to insert nil object" – while the tree was being refreshed.)
 final class TreeCellView: NSTableCellView {
     var node: TreeNode?
     weak var coordinator: FileTreeView.Coordinator?
-    private var checkRect = NSRect.zero
 
-    override var isFlipped: Bool { true }
+    private let checkView = NSImageView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let folderView = NSImageView()
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let commentView = NSImageView()
+    private let trailingLabel = NSTextField(labelWithString: "")
+    private var isDir = false
+    private var hasComments = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        statusLabel.font = .monospacedSystemFont(ofSize: 10, weight: .bold)
+        nameLabel.lineBreakMode = .byTruncatingMiddle
+        nameLabel.cell?.truncatesLastVisibleLine = true
+        trailingLabel.font = .systemFont(ofSize: 10.5)
+        trailingLabel.textColor = .tertiaryLabelColor
+        trailingLabel.alignment = .right
+        folderView.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+        folderView.contentTintColor = .secondaryLabelColor
+        commentView.image = NSImage(systemSymbolName: "text.bubble.fill", accessibilityDescription: "komentáře")?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .regular))
+        commentView.contentTintColor = .controlAccentColor
+        for v in [checkView, statusLabel, folderView, nameLabel, commentView, trailingLabel] as [NSView] { addSubview(v) }
+        textField = nameLabel
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @MainActor func configure(_ node: TreeNode, session s: ReviewSession) {
+        self.node = node
+        isDir = node.isDir
+        let valid = node.fileIndices.filter { $0 < s.files.count }
+        let viewedCount = valid.reduce(0) { $0 + (s.viewState(s.files[$1]) == .viewed ? 1 : 0) }
+        let anyChanged = valid.contains { s.viewState(s.files[$0]) == .changedSinceViewed }
+        let all = viewedCount == valid.count && viewedCount > 0
+        let symbol = all ? "checkmark.circle.fill" : anyChanged ? "exclamationmark.circle" : viewedCount > 0 ? "circle.lefthalf.filled" : "circle"
+        checkView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: all ? "zobrazeno" : "nezobrazeno")?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+        checkView.contentTintColor = all || viewedCount > 0 ? .systemGreen : anyChanged ? .systemOrange : .tertiaryLabelColor
+
+        nameLabel.stringValue = node.name
+        if let fi = node.fileIndex, fi < s.files.count {
+            let f = s.files[fi]
+            statusLabel.stringValue = f.status.letter
+            statusLabel.textColor = switch f.status {
+            case .added: .systemGreen
+            case .deleted: .systemRed
+            case .renamed, .copied: .systemPurple
+            case .modified: .systemOrange
+            }
+            nameLabel.font = .systemFont(ofSize: 12)
+            nameLabel.textColor = s.viewState(f) == .viewed ? .secondaryLabelColor : .labelColor
+            hasComments = s.state.comments.contains { $0.path == f.path } || s.threads.contains { $0.path == f.path }
+            trailingLabel.stringValue = "+\(f.additions) −\(f.deletions)"
+        } else {
+            statusLabel.stringValue = ""
+            nameLabel.font = .systemFont(ofSize: 12, weight: .medium)
+            nameLabel.textColor = .labelColor
+            hasComments = false
+            trailingLabel.stringValue = "\(viewedCount)/\(valid.count)"
+        }
+        statusLabel.isHidden = isDir
+        folderView.isHidden = !isDir
+        commentView.isHidden = !hasComments
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        var x: CGFloat = 2
+        checkView.frame = NSRect(x: x, y: (h - 16) / 2, width: 16, height: 16)
+        x += 20
+        if isDir {
+            folderView.frame = NSRect(x: x, y: (h - 14) / 2, width: 15, height: 14)
+            x += 19
+        } else {
+            statusLabel.sizeToFit()
+            statusLabel.frame = NSRect(x: x, y: (h - statusLabel.frame.height) / 2, width: 12, height: statusLabel.frame.height)
+            x += 14
+        }
+        trailingLabel.sizeToFit()
+        let tw = trailingLabel.frame.width
+        let right = bounds.width - 6
+        trailingLabel.frame = NSRect(x: right - tw, y: (h - trailingLabel.frame.height) / 2, width: tw, height: trailingLabel.frame.height)
+        var nameRight = right - tw - 6
+        if hasComments {
+            commentView.frame = NSRect(x: right - tw - 17, y: (h - 12) / 2, width: 13, height: 12)
+            nameRight -= 16
+        }
+        let nh = nameLabel.intrinsicContentSize.height
+        nameLabel.frame = NSRect(x: x, y: (h - nh) / 2, width: max(10, nameRight - x), height: nh)
+    }
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if checkRect.contains(p), let node, let c = coordinator {
+        if checkView.frame.insetBy(dx: -2, dy: -2).contains(p), let node, let c = coordinator {
             MainActor.assumeIsolated {
                 let s = c.session
-                let paths = node.fileIndices.map { s.files[$0].path }
-                let allViewed = node.fileIndices.allSatisfy { s.viewState(s.files[$0]) == .viewed }
+                let valid = node.fileIndices.filter { $0 < s.files.count }
+                let paths = valid.map { s.files[$0].path }
+                let allViewed = valid.allSatisfy { s.viewState(s.files[$0]) == .viewed }
                 s.setViewed(paths, !allViewed)
             }
             return
         }
         super.mouseDown(with: event)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let node, let c = coordinator else { return }
-        MainActor.assumeIsolated {
-            let s = c.session
-            let h = bounds.height
-            var x: CGFloat = 2
-            let right = bounds.width - 6
-            let font = NSFont.systemFont(ofSize: 12)
-            let small = NSFont.systemFont(ofSize: 10.5)
-            // checkbox
-            let viewedCount = node.fileIndices.reduce(0) { $0 + (s.viewState(s.files[$1]) == .viewed ? 1 : 0) }
-            let anyChanged = node.fileIndices.contains { s.viewState(s.files[$0]) == .changedSinceViewed }
-            let all = viewedCount == node.fileIndices.count && viewedCount > 0
-            let symbol = all ? "checkmark.circle.fill" : anyChanged ? "exclamationmark.circle" : viewedCount > 0 ? "circle.lefthalf.filled" : "circle"
-            let tint: NSColor = all ? Theme.viewedGreen : anyChanged ? Theme.changedOrange : viewedCount > 0 ? Theme.viewedGreen : .tertiaryLabelColor
-            checkRect = NSRect(x: x, y: (h - 16) / 2, width: 16, height: 16)
-            NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 12, weight: .regular).applying(.init(paletteColors: [tint])))?
-                .draw(in: checkRect)
-            x += 20
-
-            var nameColor = NSColor.labelColor
-            var trailing = ""
-            var hasComments = false
-            if let fi = node.fileIndex {
-                let f = s.files[fi]
-                let col: NSColor = switch f.status {
-                case .added: Theme.viewedGreen
-                case .deleted: .systemRed
-                case .renamed, .copied: .systemPurple
-                case .modified: Theme.changedOrange
-                }
-                (f.status.letter as NSString).draw(at: NSPoint(x: x, y: (h - 14) / 2),
-                                                   withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 10, weight: .bold), .foregroundColor: col])
-                x += 13
-                if s.viewState(f) == .viewed { nameColor = .secondaryLabelColor }
-                let comments = s.state.comments.contains { $0.path == f.path } || s.threads.contains { $0.path == f.path }
-                hasComments = comments
-                trailing = "+\(f.additions) −\(f.deletions)"
-            } else {
-                NSImage(systemSymbolName: "folder", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))?
-                    .draw(in: NSRect(x: x, y: (h - 13) / 2, width: 14, height: 13))
-                x += 18
-                trailing = "\(viewedCount)/\(node.fileIndices.count)"
-            }
-            let ta: [NSAttributedString.Key: Any] = [.font: small, .foregroundColor: NSColor.tertiaryLabelColor]
-            let tw = (trailing as NSString).size(withAttributes: ta).width
-            (trailing as NSString).draw(at: NSPoint(x: right - tw, y: (h - 13) / 2), withAttributes: ta)
-            var trailingW = tw
-            if hasComments {
-                trailingW += 16
-                NSImage(systemSymbolName: "text.bubble.fill", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 10, weight: .regular).applying(.init(paletteColors: [Theme.accent])))?
-                    .draw(in: NSRect(x: right - tw - 15, y: (h - 12) / 2, width: 12, height: 12))
-            }
-            let para = NSMutableParagraphStyle()
-            para.lineBreakMode = .byTruncatingMiddle
-            let nameRect = NSRect(x: x, y: (h - 16) / 2, width: max(10, right - trailingW - 6 - x), height: 16)
-            (node.name as NSString).draw(with: nameRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                                         attributes: [.font: node.isDir ? NSFont.systemFont(ofSize: 12, weight: .medium) : font,
-                                                      .foregroundColor: nameColor, .paragraphStyle: para])
-        }
     }
 }
