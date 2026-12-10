@@ -32,13 +32,19 @@ final class ClaudeAgent {
     unless the user asks otherwise. Answer concisely, in the language the user writes in.
 
     Whenever the user asks you to find places/occurrences/similar problems (or whenever your answer points at concrete lines),
-    end your answer with a fenced code block whose info string is `findings`, containing a JSON array:
+    end your answer with a fenced code block whose info string is `findings`, containing a JSON array of groups:
     ```findings
-    [{"path": "Modules/X/Y.swift", "line": 42, "endLine": 44, "side": "RIGHT", "reason": "why it is suspicious", "suggestedComment": "optional review comment"}]
+    [{"category": "Force unwrap", "comment": "review comment posted on every finding of this group",
+      "findings": [{"path": "Modules/X/Y.swift", "line": 42, "endLine": 44, "side": "RIGHT", "reason": "why this place is suspicious"}]}]
     ```
+    Group the findings by kind of problem: places that deserve the same review comment go into one group, different problems
+    into different groups (a group may hold a single finding). The app shows the groups to the user, who posts each group's
+    `comment` verbatim on all of its findings – so write it to make sense at every place of the group, without naming a
+    specific file or line. `category` is a short label (2–4 words). Write `category`, `comment` and `reason` in the user's
+    language. Always use this grouped format, even if earlier answers in this conversation used a different one.
     `line`/`endLine` are 1-based line numbers in the PR head version of the file (side RIGHT). Use side LEFT only for code that
-    was deleted by the PR (then the numbers refer to the merge-base version). Include every occurrence you found – the app shows
-    them to the user for bulk commenting. Never edit files.
+    was deleted by the PR (then the numbers refer to the merge-base version). Include every occurrence you found.
+    Never edit files.
     """
 
     func run(prompt: String, cwd: URL, contextDir: URL, sessionId: String?, token: String,
@@ -148,13 +154,98 @@ final class ClaudeAgent {
         return nil
     }
 
+    /// One group proposed by `groupFindings`: `indices` point into the findings that were sent.
+    struct Grouping: Equatable {
+        var category: String
+        var comment: String
+        var indices: [Int]
+    }
+
+    /// Asks Claude (one turn, no tools) to sort findings into groups by kind of problem, with a shared comment per group.
+    /// `context` is the answer the findings came from.
+    static func groupFindings(_ findings: [Finding], context: String, token: String) async throws -> [Grouping] {
+        guard let claude = claudePath() else { throw GitHubError(status: 0, message: "Claude CLI nebylo nalezeno.") }
+        let items: [[String: Any]] = findings.enumerated().map { i, f in
+            ["i": i, "path": f.path, "reason": f.reason, "suggestedComment": f.suggestedComment ?? ""]
+        }
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: items, options: [.sortedKeys]), as: UTF8.self)
+        let prompt = """
+        You are sorting code-review findings into groups so that a reviewer can post one shared comment per group.
+        Group the findings below by kind of problem: findings that deserve the same review comment belong together, different
+        problems go into different groups (a group may hold a single finding).
+        Reply with ONLY a JSON array, no prose:
+        [{"category": "short label, 2–4 words", "comment": "review comment that fits every finding of the group", "findings": [0, 3]}]
+        `findings` lists the `i` values; every finding must appear in exactly one group. Write `category` and `comment` in the
+        language of the findings. The comment is posted verbatim on every place of the group, so it must not name a specific
+        file or line.
+
+        Findings:
+        \(json)
+
+        The reviewer's summary these findings come from (context only):
+        \(context.prefix(8000))
+        """
+        let r = try await Shell.run(claude, ["-p", prompt, "--output-format", "json", "--max-turns", "1",
+                                             "--model", "claude-sonnet-5-5", "--strict-mcp-config",
+                                             "--disallowedTools", "Bash", "Read", "Grep", "Glob", "LS", "Edit", "Write",
+                                             "NotebookEdit", "WebFetch", "WebSearch", "Task"],
+                                    env: ["CLAUDE_CODE_OAUTH_TOKEN": token],
+                                    removeEnv: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"], stdin: Data(), check: false)
+        let obj = try? JSONSerialization.jsonObject(with: r.stdout) as? [String: Any]
+        let result = obj?["result"] as? String ?? ""
+        if r.status != 0 || (obj?["is_error"] as? Bool) == true {
+            throw GitHubError(status: 0, message: result.isEmpty ? (r.stderr.isEmpty ? "Claude skončil s kódem \(r.status)" : r.stderr) : result)
+        }
+        guard let groups = parseGrouping(result, count: findings.count) else {
+            throw GitHubError(status: 0, message: "Claude nevrátil skupiny ve správném formátu.")
+        }
+        return groups
+    }
+
+    /// Parses the grouping reply, tolerating surrounding prose or a code fence. Unknown and repeated indices are dropped;
+    /// findings Claude left out form a trailing group without a category.
+    static func parseGrouping(_ text: String, count: Int) -> [Grouping]? {
+        struct Raw: Decodable { var category: String?; var comment: String?; var findings: [Int] }
+        guard let a = text.firstIndex(of: "["), let b = text.lastIndex(of: "]"), a < b,
+              let raw = try? JSONDecoder().decode([Raw].self, from: Data(text[a...b].utf8)) else { return nil }
+        var seen = Set<Int>()
+        var out: [Grouping] = []
+        for g in raw {
+            let idx = g.findings.filter { (0..<count).contains($0) && seen.insert($0).inserted }
+            if !idx.isEmpty { out.append(Grouping(category: g.category ?? "", comment: g.comment ?? "", indices: idx)) }
+        }
+        guard !out.isEmpty else { return nil }
+        let rest = (0..<count).filter { !seen.contains($0) }
+        if !rest.isEmpty { out.append(Grouping(category: "", comment: "", indices: rest)) }
+        return out
+    }
+
+    /// One element of the ```findings array: a group (`{"category", "comment", "findings": […]}`) or, in older answers,
+    /// a single finding.
+    private struct FindingsEntry: Decodable {
+        var findings: [Finding]
+        enum Keys: String, CodingKey { case category, comment, findings }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            guard c.contains(.findings) else { findings = [try Finding(from: decoder)]; return }
+            let category = try? c.decode(String.self, forKey: .category)
+            let comment = try? c.decode(String.self, forKey: .comment)
+            findings = try c.decode([Finding].self, forKey: .findings).map { f in
+                var f = f
+                if (f.category ?? "").isEmpty { f.category = category }
+                if (f.groupComment ?? "").isEmpty { f.groupComment = comment }
+                return f
+            }
+        }
+    }
+
     /// Extracts the ```findings JSON block from an answer.
     static func extractFindings(from text: String) -> (clean: String, findings: [Finding]) {
         guard let start = text.range(of: "```findings") else { return (text, []) }
         let after = text[start.upperBound...]
         guard let end = after.range(of: "```") else { return (text, []) }
         let json = after[..<end.lowerBound]
-        let findings = (try? JSONDecoder().decode([Finding].self, from: Data(json.utf8))) ?? []
+        let findings = ((try? JSONDecoder().decode([FindingsEntry].self, from: Data(json.utf8))) ?? []).flatMap(\.findings)
         var clean = text
         clean.removeSubrange(start.lowerBound..<end.upperBound)
         return (clean.trimmingCharacters(in: .whitespacesAndNewlines), findings)

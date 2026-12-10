@@ -102,7 +102,7 @@ final class DiffParserTests: XCTestCase {
         Našel jsem tři místa.
 
         ```findings
-        [{"path": "A.swift", "line": 106, "endLine": 115, "side": "RIGHT", "reason": "fixní šířka", "suggestedComment": "Použij maxWidth"},
+        [{"path": "A.swift", "line": 106, "endLine": 115, "side": "RIGHT", "reason": "fixní šířka", "suggestedComment": "Použij maxWidth", "category": "Layout"},
          {"path": "B.swift", "line": "12", "reason": "x"}]
         ```
         """
@@ -111,6 +111,26 @@ final class DiffParserTests: XCTestCase {
         XCTAssertEqual(f[0].endLine, 115)
         XCTAssertEqual(f[1].line, 12)
         XCTAssertEqual(f[1].side, .right)
+        XCTAssertEqual(f[0].category, "Layout")
+        XCTAssertNil(f[1].category)
         XCTAssertEqual(clean, "Našel jsem tři místa.")
+    }
+
+    func testExtractGroupedFindings() {
+        let text = """
+        Hotovo.
+        ```findings
+        [{"category": "Force unwrap", "comment": "Prosím bez !",
+          "findings": [{"path": "A.swift", "line": 1, "reason": "a"}, {"path": "B.swift", "line": 2, "reason": "b"}]},
+         {"category": "Magic number", "comment": "Konstanta", "findings": [{"path": "C.swift", "line": 3}]}]
+        ```
+        """
+        let (clean, f) = ClaudeAgent.extractFindings(from: text)
+        XCTAssertEqual(clean, "Hotovo.")
+        XCTAssertEqual(f.map(\.path), ["A.swift", "B.swift", "C.swift"])
+        XCTAssertEqual(f.map(\.category), ["Force unwrap", "Force unwrap", "Magic number"])
+        let groups = FindingGroup.make(f)
+        XCTAssertEqual(groups.map(\.title), ["Force unwrap", "Magic number"])
+        XCTAssertEqual(groups.map(\.comment), ["Prosím bez !", "Konstanta"])
     }
 }
