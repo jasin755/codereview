@@ -102,6 +102,30 @@ final class ReviewSession {
     var showSubmit = false
     var interdiffComment: DraftComment?
     var selectionForAI: String?
+    /// Whole-file modal.
+    var fullFileRequest: FullFileRequest?
+
+    func showFullFile(path: String, line: Int? = nil, side: Side = .right) {
+        // In "since viewed" mode the left side numbers belong to the viewed version, not to the PR base.
+        let line = compareMode == .sinceViewed && side == .left ? nil : line
+        fullFileRequest = FullFileRequest(path: path, line: line, side: side)
+    }
+
+    /// The PR head version of a file with all of the PR's changes marked in place.
+    func loadFullFile(path: String) async throws -> [FullFileLine] {
+        guard let f = fullFile(for: path), let repo else { throw GitHubError(status: 0, message: "Soubor není v diffu PR") }
+        var newLines: [String] = []
+        if f.status != .deleted {
+            let data: Data
+            if let blob = f.newBlob, !blob.allSatisfy({ $0 == "0" }) {
+                data = try await repo.catFile(blob)
+            } else {
+                data = Data(try await repo.show(headSha, path: f.newPath).utf8)
+            }
+            newLines = FullFileBuilder.lines(of: data)
+        }
+        return await Task.detached(priority: .userInitiated) { FullFileBuilder.merge(newLines: newLines, hunks: f.hunks) }.value
+    }
     /// Text to append to the chat input (from the diff's context menu); consumed by AIChatView.
     var pendingAIInsert: String?
 

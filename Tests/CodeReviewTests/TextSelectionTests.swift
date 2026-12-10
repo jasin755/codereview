@@ -22,7 +22,9 @@ final class TextSelectionTests: XCTestCase {
         s.files = files
         s.recomputeVisible()
         let c = DiffTableView.Coordinator(session: s)
-        c.rows = s.rows
+        // Unified rows regardless of the user's split-view setting (the tests run inside the real app).
+        c.rows = RowBuilder.build(RowBuildInput(files: files, visible: s.visible, collapsed: { _ in false }, largeHidden: { _ in false },
+                                                split: false, comments: [], threads: [])).0
         return c
     }
 

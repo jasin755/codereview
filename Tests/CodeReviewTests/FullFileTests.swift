@@ -1,0 +1,71 @@
+import XCTest
+@testable import CodeReview
+
+final class FullFileTests: XCTestCase {
+    private func parse(_ hunks: String) -> [Hunk] {
+        let diff = """
+        diff --git a/A.swift b/A.swift
+        index 1111111111111111111111111111111111111111..2222222222222222222222222222222222222222 100644
+        --- a/A.swift
+        +++ b/A.swift
+
+        """ + hunks
+        return DiffParser.parse(Data(diff.utf8))[0].hunks
+    }
+
+    func testMergesHunksIntoTheWholeFile() {
+        // base: a b c d e f g h i j   head: a b C d e f g h i j k (c → C, k appended)
+        let head = ["a", "b", "C", "d", "e", "f", "g", "h", "i", "j", "k"]
+        let hunks = parse("""
+        @@ -2,3 +2,3 @@
+         b
+        -c
+        +C
+         d
+        @@ -10 +10,2 @@
+         j
+        +k
+
+        """)
+        let m = FullFileBuilder.merge(newLines: head, hunks: hunks)
+        XCTAssertEqual(m.map(\.text), ["a", "b", "c", "C", "d", "e", "f", "g", "h", "i", "j", "k"])
+        XCTAssertEqual(m.map(\.kind), [.context, .context, .deletion, .addition, .context, .context, .context, .context,
+                                       .context, .context, .context, .addition])
+        XCTAssertEqual(m.map(\.new), [1, 2, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+        XCTAssertEqual(m.map(\.old), [1, 2, 3, 0, 4, 5, 6, 7, 8, 9, 10, 0])
+    }
+
+    func testPureDeletionAndInsertionKeepNumbering() {
+        // base: a b c d e   head: a x d e   (b c removed, x added after a ... as separate hunks)
+        let head = ["a", "d", "e", "z"]
+        let hunks = parse("""
+        @@ -2,2 +1,0 @@
+        -b
+        -c
+        @@ -5,0 +4 @@
+        +z
+
+        """)
+        let m = FullFileBuilder.merge(newLines: head, hunks: hunks)
+        XCTAssertEqual(m.map(\.text), ["a", "b", "c", "d", "e", "z"])
+        XCTAssertEqual(m.map(\.old), [1, 2, 3, 4, 5, 0])
+        XCTAssertEqual(m.map(\.new), [1, 0, 0, 2, 3, 4])
+    }
+
+    func testDeletedFileIsAllDeletions() {
+        let hunks = parse("""
+        @@ -1,2 +0,0 @@
+        -a
+        -b
+
+        """)
+        let m = FullFileBuilder.merge(newLines: [], hunks: hunks)
+        XCTAssertEqual(m.map(\.kind), [.deletion, .deletion])
+    }
+
+    func testLineSplitting() {
+        XCTAssertEqual(FullFileBuilder.lines(of: Data("a\nb\n".utf8)), ["a", "b"])
+        XCTAssertEqual(FullFileBuilder.lines(of: Data("a\r\nb".utf8)), ["a", "b"])
+        XCTAssertEqual(FullFileBuilder.lines(of: Data()), [])
+    }
+}

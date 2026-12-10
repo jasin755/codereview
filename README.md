@@ -49,6 +49,9 @@ Nastavení (⌘,):
 - **Výběr textu v diffu**: tažením přes řádky, dvojklik vybere slovo, trojklik řádek, ⇧-klik výběr rozšíří, `⌘C` kopíruje
   (bez vybraného textu zkopíruje vybrané řádky). Pravým tlačítkem jde výběr nebo symbol pod myší rovnou *vložit do chatu
   s Claudem*. Řádky pod výběrem se zároveň vyberou, takže `c` / `a` fungují na stejném rozsahu.
+- **Celý soubor**: tlačítko *Celý soubor* v hlavičce souboru, klávesa `f` nebo pravé tlačítko na řádku otevře celý soubor
+  (verze z PR) se změnami vyznačenými na místě – přidané řádky zeleně, smazané červeně mezi nimi, čísla starých i nových
+  řádků. Otevře se na vybraném řádku, mezi změnami jde skákat `⌥↑` / `⌥↓`, smazané řádky jde skrýt, text jde označit a kopírovat.
 - **Review** se odesílá jako GitHub review (inline komentáře po dávkách 50). Řádky mimo diff odejdou jako komentáře k souboru.
 
 ## Navigace v kódu (⌘-klik)

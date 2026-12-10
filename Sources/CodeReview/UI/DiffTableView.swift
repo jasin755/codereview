@@ -360,6 +360,19 @@ struct DiffTableView: NSViewRepresentable {
                                  lineText: r.text)
         }
 
+        /// Whole-file modal for the selected line (or the file at the top of the view).
+        @MainActor func showFullFileForSelection() {
+            if let r = table.selectedRowIndexes.first(where: { isCodeRow($0) }) {
+                let row = rows[r]
+                let path = session.files[Int(row.file)].path
+                if let l = session.lineFor(row: row, side: .right) { session.showFullFile(path: path, line: l, side: .right); return }
+                if let l = session.lineFor(row: row, side: .left) { session.showFullFile(path: path, line: l, side: .left); return }
+                session.showFullFile(path: path)
+            } else if let f = session.currentFile {
+                session.showFullFile(path: session.files[f].path)
+            }
+        }
+
         @MainActor func askAIAboutSelection() {
             guard let r = selectedLineRange() else { return }
             let path = session.files[r.file].path
@@ -377,6 +390,7 @@ struct DiffTableView: NSViewRepresentable {
             case "x":
                 if let f = session.currentFile { session.toggleCollapsed(session.files[f]) }
             case "c": commentOnSelection()
+            case "f": showFullFileForSelection()
             case "a": askAIAboutSelection()
             default: return false
             }
@@ -515,6 +529,11 @@ struct DiffTableView: NSViewRepresentable {
                     menu.addItem(item("Komentovat (c)") { [weak self] in self?.commentOnSelection() })
                     menu.addItem(item("Zeptat se Clauda na výběr (a)") { [weak self] in self?.askAIAboutSelection() })
                     menu.addItem(.separator())
+                    let fullLine: (Int, Side)? = session.lineFor(row: row, side: .right).map { ($0, .right) }
+                        ?? session.lineFor(row: row, side: .left).map { ($0, .left) }
+                    menu.addItem(item("Zobrazit celý soubor (f)") { [weak self] in
+                        self?.session.showFullFile(path: f.path, line: fullLine?.0, side: fullLine?.1 ?? .right)
+                    })
                     if let line = session.lineFor(row: row, side: .right) ?? session.lineFor(row: row, side: .left) {
                         menu.addItem(item("Otevřít v editoru") { [weak self] in self?.session.openInEditor(path: f.path, line: line) })
                     }

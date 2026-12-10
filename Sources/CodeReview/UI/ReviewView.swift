@@ -59,6 +59,9 @@ struct ReviewView: View {
         .sheet(item: $session.bulkReview) { model in
             BulkReviewSheet(session: session, model: model)
         }
+        .sheet(item: $session.fullFileRequest) { req in
+            FullFileSheet(session: session, request: req)
+        }
         .sheet(item: $session.peek) { model in
             PeekSheet(session: session, model: model)
         }
@@ -221,7 +224,7 @@ struct SidebarView: View {
                         .popover(isPresented: $showSkip) { SkipPatternsView(session: session) }
                 }
                 bulkBar
-                Text("j/k další/předchozí · n další nezobrazený · v viewed · c komentář · a zeptat se AI · ⌘-klik definice")
+                Text("j/k další/předchozí · n další nezobrazený · v viewed · c komentář · a zeptat se AI · f celý soubor · ⌘-klik definice")
                     .font(.caption2).foregroundStyle(.tertiary)
                 if !session.indexStatus.isEmpty {
                     Label(session.indexStatus, systemImage: session.symbolIndex == nil ? "hourglass" : "arrow.turn.down.right")

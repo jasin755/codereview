@@ -16,6 +16,24 @@ struct TextSelection {
     var start: TextPos { min(anchor, head) }
     var end: TextPos { max(anchor, head) }
     var isEmpty: Bool { anchor == head }
+
+    /// Range of the "word" at a column: an identifier, a run of whitespace, or a single other character.
+    static func wordRange(in text: String, at col: Int) -> Range<Int> {
+        let u = Array(text.utf16)
+        guard !u.isEmpty else { return 0..<0 }
+        let c = min(max(0, col), u.count - 1)
+        func cls(_ ch: UInt16) -> Int {
+            if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 95 || ch > 127 { return 0 }
+            if ch == 32 { return 1 }
+            return 2
+        }
+        let k = cls(u[c])
+        if k == 2 { return c..<(c + 1) }
+        var s = c, e = c + 1
+        while s > 0, cls(u[s - 1]) == k { s -= 1 }
+        while e < u.count, cls(u[e]) == k { e += 1 }
+        return s..<e
+    }
 }
 
 extension DiffTableView.Coordinator {
@@ -125,24 +143,6 @@ extension DiffTableView.Coordinator {
         }
     }
 
-    /// Range of the "word" at a column: an identifier, a run of whitespace, or a single other character.
-    private func wordRange(in text: String, at col: Int) -> Range<Int> {
-        let u = Array(text.utf16)
-        guard !u.isEmpty else { return 0..<0 }
-        let c = min(max(0, col), u.count - 1)
-        func cls(_ ch: UInt16) -> Int {
-            if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 95 || ch > 127 { return 0 }
-            if ch == 32 { return 1 }
-            return 2
-        }
-        let k = cls(u[c])
-        if k == 2 { return c..<(c + 1) }
-        var s = c, e = c + 1
-        while s > 0, cls(u[s - 1]) == k { s -= 1 }
-        while e < u.count, cls(u[e]) == k { e += 1 }
-        return s..<e
-    }
-
     /// Runs the mouse-tracking loop for a click into the code area of a line row.
     @MainActor func trackTextSelection(mouseDown event: NSEvent, row: Int) {
         guard let window = table.window else { return }
@@ -155,7 +155,7 @@ extension DiffTableView.Coordinator {
         // Double click selects a word, triple click a line; dragging afterwards extends by characters.
         var anchor = pos, head = pos
         if event.clickCount == 2, let text = displayedText(row: pos.row, side: side) {
-            let w = wordRange(in: text, at: textPosition(at: NSPoint(x: p0.x - Theme.charWidth / 2, y: p0.y), side: side).col)
+            let w = TextSelection.wordRange(in: text, at: textPosition(at: NSPoint(x: p0.x - Theme.charWidth / 2, y: p0.y), side: side).col)
             anchor = TextPos(row: pos.row, col: w.lowerBound); head = TextPos(row: pos.row, col: w.upperBound)
         } else if event.clickCount >= 3, let text = displayedText(row: pos.row, side: side) {
             anchor = TextPos(row: pos.row, col: 0); head = TextPos(row: pos.row, col: text.utf16.count)

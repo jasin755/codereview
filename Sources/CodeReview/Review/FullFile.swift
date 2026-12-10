@@ -1,0 +1,58 @@
+import Foundation
+
+/// One line of the whole-file view: the PR head file with the PR's changes marked in place
+/// (added lines green, removed lines red between them).
+struct FullFileLine: Equatable {
+    var kind: LineKind
+    /// Line number in the base file (0 = none).
+    var old: Int
+    /// Line number in the head file (0 = none).
+    var new: Int
+    var text: String
+}
+
+/// Request to show a file in the whole-file modal (`line` on `side` is scrolled into view).
+struct FullFileRequest: Identifiable {
+    let id = UUID()
+    var path: String
+    var line: Int?
+    var side: Side = .right
+}
+
+enum FullFileBuilder {
+    /// Merges the head file's lines with the diff hunks: lines outside hunks become context, hunks are copied as is.
+    static func merge(newLines: [String], hunks: [Hunk]) -> [FullFileLine] {
+        var out: [FullFileLine] = []
+        out.reserveCapacity(newLines.count + hunks.reduce(0) { $0 + $1.lines.count })
+        var next = 1          // next head line not emitted yet
+        var delta = 0         // base line = head line + delta outside hunks
+        func emitContext(upTo end: Int) {
+            while next < end, next <= newLines.count {
+                out.append(FullFileLine(kind: .context, old: next + delta, new: next, text: newLines[next - 1]))
+                next += 1
+            }
+        }
+        for h in hunks.sorted(by: { $0.newStart < $1.newStart }) {
+            // A hunk without head lines ("+4,0") sits after head line `newStart`; likewise for base lines.
+            let newNext = h.newCount == 0 ? h.newStart + 1 : h.newStart + h.newCount
+            let oldNext = h.oldCount == 0 ? h.oldStart + 1 : h.oldStart + h.oldCount
+            emitContext(upTo: h.newCount == 0 ? h.newStart + 1 : h.newStart)
+            for l in h.lines where l.kind != .noNewline {
+                out.append(FullFileLine(kind: l.kind, old: Int(l.oldNumber), new: Int(l.newNumber), text: l.text))
+            }
+            next = max(next, newNext)
+            delta = oldNext - newNext
+        }
+        emitContext(upTo: Int.max)
+        return out
+    }
+
+    /// File content split into lines the way `git diff` counts them (a trailing newline does not add a line).
+    static func lines(of data: Data) -> [String] {
+        let s = String(decoding: data, as: UTF8.self)
+        if s.isEmpty { return [] }
+        var lines = s.components(separatedBy: "\n")
+        if lines.last == "" { lines.removeLast() }
+        return lines.map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+    }
+}
