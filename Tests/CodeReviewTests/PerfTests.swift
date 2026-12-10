@@ -1,7 +1,7 @@
 import XCTest
 @testable import CodeReview
 
-/// CR_PERF_DIFF=/path/to/huge.diff swift test -c release --filter PerfTests
+/// TEST_RUNNER_CR_PERF_DIFF=/path/to/huge.diff xcodebuild -project CodeReview.xcodeproj -scheme CodeReview test -only-testing:CodeReviewTests/PerfTests
 final class PerfTests: XCTestCase {
     func testParseAndBuildRows() throws {
         guard let path = ProcessInfo.processInfo.environment["CR_PERF_DIFF"] else { throw XCTSkip("no CR_PERF_DIFF") }
@@ -26,7 +26,7 @@ final class PerfTests: XCTestCase {
     }
 }
 
-/// CR_INDEX_ROOT=/path/to/checkout CR_INDEX_QUERY=MyView swift test -c release --filter IndexDiagnostics
+/// TEST_RUNNER_CR_INDEX_ROOT=/path/to/checkout TEST_RUNNER_CR_INDEX_QUERY=MyView xcodebuild … test -only-testing:CodeReviewTests/IndexDiagnostics
 final class IndexDiagnostics: XCTestCase {
     func testIndexRoot() throws {
         guard let root = ProcessInfo.processInfo.environment["CR_INDEX_ROOT"] else { throw XCTSkip("no CR_INDEX_ROOT") }

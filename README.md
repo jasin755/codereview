@@ -5,15 +5,21 @@ Nativní (SwiftUI + AppKit) klient pro review obrovských GitHub PR, kde webové
 
 ## Spuštění
 
+Projekt je `CodeReview.xcodeproj` v novém JSON formátu (`project.xcproj`, Xcode 27.2+). Zdrojáky a testy jsou
+v synchronizovaných složkách (`Sources/CodeReview`, `Tests/CodeReviewTests`): nové soubory stačí uložit na disk, do projektu
+se nepřidávají.
+
+- **Vývoj:** otevři `CodeReview.xcodeproj` v Xcode, schéma *CodeReview*, ⌘R / ⌘U.
+- **Sestavení pro běžné používání:**
+
 ```bash
 ./scripts/bundle.sh && open build/CodeReview.app
 ```
 
-Skript podepisuje identitou „Apple Development“ (nebo `CODESIGN_IDENTITY=…`), takže podpis je stabilní a v Klíčence stačí
+`bundle.sh` udělá Release build přes `xcodebuild` a výsledek přepodepíše. Skript podepisuje identitou „Apple Development“ (nebo `CODESIGN_IDENTITY=…`), takže podpis je stabilní a v Klíčence stačí
 jednou zvolit **Vždy povolit**. Ad-hoc podpis by se měnil s každým buildem a Klíčenka by se ptala pořád dokola.
 
-Ikona aplikace je dokument Icon Composeru (`Resources/AppIcon.icon`, vrstvy v SVG). `bundle.sh` ji kompiluje přes `actool`,
-takže je potřeba Xcode 26+; bez něj se aplikace sestaví bez ikony.
+Ikona aplikace je dokument Icon Composeru (`Resources/AppIcon.icon`, vrstvy v SVG), zařazený přímo v app targetu.
 
 Nastavení (⌘,):
 - **GitHub token**: classic PAT (`ghp_…`) se scope `repo`. Fine-grained tokeny musí schválit admin organizace, classic ne.
@@ -56,7 +62,11 @@ Klik do čísel řádků = komentář, shift-klik = rozsah.
 ## Testy
 
 ```bash
-swift test                                              # unit testy
-CR_INTEGRATION=1 swift test --filter IntegrationTests   # veřejný PR z GitHubu
-CR_PERF_DIFF=/cesta/k/velkemu.diff swift test -c release --filter PerfTests
+xcodebuild -project CodeReview.xcodeproj -scheme CodeReview test        # unit testy (nebo ⌘U v Xcode)
+TEST_RUNNER_CR_INTEGRATION=1 xcodebuild -project CodeReview.xcodeproj -scheme CodeReview test \
+  -only-testing:CodeReviewTests/IntegrationTests                         # veřejný PR z GitHubu
+TEST_RUNNER_CR_PERF_DIFF=/cesta/k/velkemu.diff xcodebuild -project CodeReview.xcodeproj -scheme CodeReview test \
+  -only-testing:CodeReviewTests/PerfTests
 ```
+
+Testy běží uvnitř aplikace (hostované), Klíčenku přitom aplikace nečte.

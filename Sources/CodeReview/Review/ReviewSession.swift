@@ -739,7 +739,8 @@ final class ReviewSession {
         state.aiMessages.append(AIMessage(role: .user, text: prompt))
         persist()
         aiRunning = true
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             do {
                 let (cwd, ctx) = try await prepareAIWorkspace()
                 aiStatus = "Claude přemýšlí…"

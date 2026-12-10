@@ -8,6 +8,8 @@ enum Keychain {
     private static let lock = NSLock()
 
     static func get(_ account: String) -> String? {
+        // Unit tests run hosted inside the app: never touch (and prompt for) the real Keychain there.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return nil }
         lock.lock()
         defer { lock.unlock() }
         if let cached = cache[account] { return cached }

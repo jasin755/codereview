@@ -1,7 +1,7 @@
 import XCTest
 @testable import CodeReview
 
-/// Hits GitHub (public repo, no token). Run with: CR_INTEGRATION=1 swift test --filter IntegrationTests
+/// Hits GitHub (public repo, no token). Run with: TEST_RUNNER_CR_INTEGRATION=1 xcodebuild -project CodeReview.xcodeproj -scheme CodeReview test -only-testing:CodeReviewTests/IntegrationTests
 @MainActor
 final class IntegrationTests: XCTestCase {
     func testLoadPublicPR() async throws {

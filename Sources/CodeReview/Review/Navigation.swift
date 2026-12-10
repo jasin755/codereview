@@ -51,7 +51,7 @@ extension ReviewSession {
         if let t = worktreeTask, worktreeHead == headSha { return try await t.value }
         let head = headSha
         worktreeHead = head
-        let task = Task { () throws -> URL in
+        let task = Task { [weak self] () throws -> URL in
             try await repo.ensureWorktree(head: head) { [weak self] line in
                 Task { @MainActor in
                     self?.indexStatus = "Checkout: \(line)"

@@ -1,0 +1,114 @@
+{
+  "default-configuration": "Release",
+  "configurations": [
+    "Debug",
+    "Release",
+  ],
+  "localizations": {
+    "development": "en",
+    "supported": [
+      "Base",
+    ],
+  },
+  "files": [
+    {
+      "kind": "group",
+      "name": "Products",
+      "children": [
+        { "path": "<PRODUCTS>/CodeReview.app", "id": "560C51EC30CAAA2800D66379", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/CodeReviewTests.xctest", "id": "560F543130CAAA2900728D2D", "type": "wrapper.cfbundle", "index": false },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Sources",
+      "children": [
+        { "kind": "folder", "path": "Sources/CodeReview", "target-membership": [ "CodeReview" ] },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Tests",
+      "children": [
+        { "kind": "folder", "path": "Tests/CodeReviewTests", "target-membership": [ "CodeReviewTests" ] },
+      ],
+    }, {
+      "kind": "group",
+      "name": "Resources",
+      "children": [
+        { "path": "Resources/AppIcon.icon", "target-membership": [ "CodeReview/resources" ] },
+      ],
+    },
+  ],
+  "targets": [
+    {
+      "name": "CodeReview",
+      "id": "560C51EB30CAAA2800D66379",
+      "product": "Products/CodeReview.app",
+      "product-type": "application",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+        "COMBINE_HIDPI_IMAGES": "YES",
+        "ENABLE_APP_SANDBOX": "NO",
+        "ENABLE_HARDENED_RUNTIME": "YES",
+        "ENABLE_PREVIEWS": "YES",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Code Review",
+        "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.developer-tools",
+        "LD_RUNPATH_SEARCH_PATHS": [
+          "$(inherited)",
+          "@executable_path/../Frameworks",
+        ],
+        "PRODUCT_BUNDLE_IDENTIFIER": "cz.codereview.app",
+        "PRODUCT_NAME": "CodeReview",
+        "SWIFT_EMIT_LOC_STRINGS": "NO",
+      },
+    }, {
+      "name": "CodeReviewTests",
+      "id": "560F543030CAAA2900728D2D",
+      "product": "Products/CodeReviewTests.xctest",
+      "product-type": "bundle.unit-test",
+      "dependencies": [
+        "CodeReview",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "cz.codereview.app.tests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/CodeReview.app/Contents/MacOS/CodeReview",
+      },
+    },
+  ],
+  "build-settings": {
+    "ALWAYS_SEARCH_USER_PATHS": "NO",
+    "CLANG_ENABLE_MODULES": "YES",
+    "CODE_SIGN_IDENTITY": "-",
+    "CODE_SIGN_STYLE": "Automatic",
+    "CURRENT_PROJECT_VERSION": "1",
+    "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf",
+    "DEBUG_INFORMATION_FORMAT[config=Release]": "dwarf-with-dsym",
+    "ENABLE_STRICT_OBJC_MSGSEND": "YES",
+    "ENABLE_TESTABILITY[config=Debug]": "YES",
+    "ENABLE_USER_SCRIPT_SANDBOXING": "YES",
+    "GCC_OPTIMIZATION_LEVEL[config=Debug]": "0",
+    "MACOSX_DEPLOYMENT_TARGET": "14.0",
+    "MARKETING_VERSION": "0.1",
+    "ONLY_ACTIVE_ARCH[config=Debug]": "YES",
+    "SDKROOT": "macosx",
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": "DEBUG",
+    "SWIFT_COMPILATION_MODE[config=Debug]": "singlefile",
+    "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Release]": "-O",
+    "SWIFT_VERSION": "5.0",
+  },
+}

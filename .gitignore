@@ -1,6 +1,7 @@
 .build/
 .swiftpm/
 build/
-*.xcodeproj
+DerivedData/
 xcuserdata/
+*.xcuserstate
 .DS_Store

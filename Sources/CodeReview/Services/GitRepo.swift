@@ -59,7 +59,7 @@ final class GitRepo {
     func ensureRepo() async throws {
         if FileManager.default.fileExists(atPath: gitDir.appendingPathComponent("HEAD").path) { return }
         try FileManager.default.createDirectory(at: gitDir, withIntermediateDirectories: true)
-        try await Shell.run(git, ["init", "--bare", "-q", gitDir.path])
+        _ = try await Shell.run(git, ["init", "--bare", "-q", gitDir.path])
         let cfg: [(String, String)] = [
             ("remote.origin.url", "https://github.com/\(pr.owner)/\(pr.repo).git"),
             ("remote.origin.promisor", "true"),
@@ -81,7 +81,7 @@ final class GitRepo {
         let head = try await revParse(headRef)
         let mb = try await run(["merge-base", baseRef, headRef]).string.trimmingCharacters(in: .whitespacesAndNewlines)
         // Keep every head we ever reviewed reachable (force-pushes would otherwise orphan them).
-        try? await run(["update-ref", "refs/cr/pr/\(pr.number)/snap/\(head)", head])
+        _ = try? await run(["update-ref", "refs/cr/pr/\(pr.number)/snap/\(head)", head])
         return (head, mb)
     }
 
@@ -132,7 +132,7 @@ final class GitRepo {
             let current = try? await Shell.run(git, ["rev-parse", "HEAD"], cwd: wt, env: authEnv).string
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if current != head {
-                try await Shell.run(git, ["checkout", "--detach", "--force", "-q", head], cwd: wt, env: authEnv, onStderrLine: progress)
+                _ = try await Shell.run(git, ["checkout", "--detach", "--force", "-q", head], cwd: wt, env: authEnv, onStderrLine: progress)
             }
             return wt
         }
