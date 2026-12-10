@@ -10,7 +10,7 @@ struct ReviewView: View {
     var body: some View {
         NavigationSplitView {
             SidebarView(session: session, showSkip: $showSkip)
-                .navigationSplitViewColumnWidth(min: 260, ideal: 340, max: 600)
+                .navigationSplitViewColumnWidth(min: 260, ideal: 340, max: WindowLayout.sidebarMax)
         } detail: {
             ZStack {
                 if session.isReady || !session.rows.isEmpty {
@@ -47,7 +47,7 @@ struct ReviewView: View {
             }
             .inspector(isPresented: $showAI) {
                 AIChatView(session: session)
-                    .inspectorColumnWidth(min: 320, ideal: 420, max: 700)
+                    .inspectorColumnWidth(min: 320, ideal: 420, max: WindowLayout.inspectorMax)
             }
         }
         .navigationTitle(session.info.map { "#\(session.pr.number) \($0.title)" } ?? session.pr.id)
@@ -120,13 +120,15 @@ struct ReviewView: View {
         ToolbarItem(placement: .navigation) {
             Button { close() } label: { Image(systemName: "chevron.backward") }.help("Zpět na výběr PR")
         }
-        ToolbarItemGroup {
+        // Separate items (not one big group), so a narrow diff column can move what does not fit into the » menu.
+        ToolbarItem {
             Picker("Porovnání", selection: Binding(get: { session.compareMode }, set: { session.setCompareMode($0) })) {
                 ForEach(CompareMode.allCases) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             .help("Celý PR = změna oproti merge-base (jako GitHub). Od mého zobrazení = u souborů, které jsi už viděl, jen změny od té verze.")
-
+        }
+        ToolbarItemGroup {
             Toggle(isOn: $session.splitView) { Image(systemName: "rectangle.split.2x1") }
                 .help("Split / unified diff")
             Toggle(isOn: Binding(get: { session.ignoreWhitespace }, set: { session.setIgnoreWhitespace($0) })) {
@@ -135,10 +137,12 @@ struct ReviewView: View {
             Toggle(isOn: Binding(get: { session.collapseViewed }, set: { session.collapseViewed = $0; session.rebuildRows() })) {
                 Image(systemName: "rectangle.compress.vertical")
             }.help("Sbalovat zobrazené soubory")
-
+        }
+        ToolbarItem {
             SearchField(session: session)
-                .frame(width: 220)
-
+                .frame(minWidth: 120, idealWidth: 220, maxWidth: 260)
+        }
+        ToolbarItemGroup {
             Button { session.refresh() } label: { Image(systemName: "arrow.clockwise") }
                 .help("Stáhnout nové commity a komentáře")
             Button { showDescription = true } label: { Image(systemName: "doc.plaintext") }
@@ -152,6 +156,24 @@ struct ReviewView: View {
             .help("Odeslat koncepty komentářů na GitHub jako review")
             Button { showAI.toggle() } label: { Image(systemName: "sparkles") }
                 .help("AI asistent (Claude)")
+        }
+    }
+}
+
+/// Column limits of the review window. The diff column needs roughly 630 pt next to the side columns: with a wider
+/// sidebar or AI panel on a laptop screen (e.g. after unplugging an external monitor), the split view's Auto Layout
+/// looped until AppKit crashed ("more Update Constraints in Window passes than there are views in the window").
+enum WindowLayout {
+    static let sidebarMax: CGFloat = 420
+    static let inspectorMax: CGFloat = 460
+
+    /// Drops saved split-view column widths that the limits above no longer allow – otherwise the app crashed on every
+    /// launch once a wide sidebar had been saved.
+    static func dropOversizedSavedColumns(_ defaults: UserDefaults = .standard) {
+        for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix("NSSplitView Subview Frames") {
+            guard let items = value as? [String], let first = items.first else { continue }
+            let parts = first.split(separator: ",").map { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if parts.count >= 3, let width = parts[2], width > Double(sidebarMax) + 1 { defaults.removeObject(forKey: key) }
         }
     }
 }

@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Always start with a fresh window (restored-but-empty window state left the app windowless).
         UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+        WindowLayout.dropOversizedSavedColumns()
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
