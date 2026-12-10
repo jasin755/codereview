@@ -8,8 +8,7 @@ enum Keychain {
     private static let lock = NSLock()
 
     static func get(_ account: String) -> String? {
-        // Unit tests run hosted inside the app: never touch (and prompt for) the real Keychain there.
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return nil }
+        if Secrets.disabled { return nil }
         lock.lock()
         defer { lock.unlock() }
         if let cached = cache[account] { return cached }
@@ -53,9 +52,18 @@ enum Secrets {
     static let githubAccount = "github-token"
     static let claudeAccount = "claude-oauth-token"
 
+    /// No secrets at all: under unit tests (hosted inside the app, so they must never touch – and prompt for –
+    /// the real Keychain) or when launched with `-CR_NO_KEYCHAIN YES`. Deliberately only the launch argument,
+    /// never a persisted default, so a leftover value can't silently disable tokens in the real app.
+    static let disabled: Bool = {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return true }
+        let args = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        return (args["CR_NO_KEYCHAIN"] as? NSString)?.boolValue ?? (args["CR_NO_KEYCHAIN"] as? Bool) ?? false
+    }()
+
     /// GitHub token: Keychain → `gh auth token` → env.
     static func githubToken() async -> String? {
-        if UserDefaults.standard.bool(forKey: "CR_NO_KEYCHAIN") { return nil }
+        if disabled { return nil }
         if let t = Keychain.get(githubAccount), !t.isEmpty { return t }
         if let env = ProcessInfo.processInfo.environment["GITHUB_TOKEN"], !env.isEmpty { return env }
         if let gh = Shell.which("gh"),
@@ -67,7 +75,7 @@ enum Secrets {
     }
 
     static var claudeToken: String? {
-        if UserDefaults.standard.bool(forKey: "CR_NO_KEYCHAIN") { return nil }
+        if disabled { return nil }
         return Keychain.get(claudeAccount)
     }
 }

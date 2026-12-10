@@ -6,7 +6,6 @@ import XCTest
 final class IntegrationTests: XCTestCase {
     func testLoadPublicPR() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["CR_INTEGRATION"] == "1")
-        UserDefaults.standard.set(true, forKey: "CR_NO_KEYCHAIN")
         let ref = PRRef(owner: "pointfreeco", repo: "swift-composable-architecture", number: 2593)
         // clean persisted state of this PR
         try? FileManager.default.removeItem(at: ReviewStore(pr: ref).url)
