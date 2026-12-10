@@ -53,7 +53,9 @@ Nastavení (⌘,):
   (verze z PR) se změnami vyznačenými na místě – přidané řádky zeleně, smazané červeně mezi nimi, čísla starých i nových
   řádků. Otevře se na vybraném řádku, mezi změnami jde skákat `⌥↑` / `⌥↓`, smazané řádky jde skrýt, text jde označit a kopírovat.
   Komentovat jde přímo v něm: klik na číslo řádku (nebo označit řádky a `c`) otevře editor přes kód, ikonka u řádku
-  s komentářem ho upraví (u vlákna z GitHubu odpoví). Okno se přitom nezavírá.
+  s komentářem ho upraví (u vlákna z GitHubu odpoví). Okno se přitom nezavírá. Hledání v souboru: `⌘F`, `⏎` / `⌘G` další
+  výskyt, `⇧⌘G` předchozí, `Esc` hledání smaže. `⌘-klik` na symbol otevře definici / použití jako v diffu (panel přes soubor,
+  *Zpět na soubor* ho zavře; u definice ve stejném souboru *Ukázat v celém souboru*).
 - **Review** se odesílá jako GitHub review (inline komentáře po dávkách 50). Řádky mimo diff odejdou jako komentáře k souboru.
 
 ## Navigace v kódu (⌘-klik)

@@ -13,6 +13,13 @@ struct FullFileSheet: View {
     @State private var currentChange = 0
     /// Comment editor opened from this modal (a sheet on top of it, so the file stays open).
     @State private var commentRequest: CommentDraftRequest?
+    /// ⌘-click "peek definition", shown as a panel over this modal.
+    @State private var peek: PeekModel?
+    // Search in the file
+    @State private var query = ""
+    @State private var hits: [(row: Int, range: NSRange)] = []
+    @State private var hitIndex = 0
+    @FocusState private var searchFocused: Bool
     /// Size of the review window behind the sheet, read once – the sheet fills most of it.
     @State private var hostSize = NSApp.mainWindow?.frame.size ?? CGSize(width: 1300, height: 900)
 
@@ -41,7 +48,22 @@ struct FullFileSheet: View {
                     }
                 }
         }
+        .overlay {
+            if let peek {
+                PeekSheet(session: session, model: peek, embedded: .init(
+                    close: { self.peek = nil },
+                    closeAll: { self.peek = nil; dismiss() },
+                    hostPath: request.path,
+                    showInHost: { line in show(newLine: line) }))
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
+                    .shadow(radius: 16)
+                    .padding(14)
+            }
+        }
         .frame(width: max(900, hostSize.width - 80), height: max(560, hostSize.height - 110))
+        .onChange(of: query) { _, _ in updateHits(jump: true) }
+        .onChange(of: showDeleted) { _, _ in updateHits(jump: false) }
         .task {
             do {
                 lines = try await session.loadFullFile(path: request.path)
@@ -62,10 +84,11 @@ struct FullFileSheet: View {
                     }
                 }
                 .font(.callout)
-                Text("Komentář: klik na číslo řádku (nebo označ řádky a stiskni c) · klik na ikonku upraví existující komentář")
+                Text("Komentář: klik na číslo řádku (nebo označ řádky a stiskni c) · ikonka upraví komentář · ⌘-klik na symbol = definice")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            searchBar
             Toggle("Smazané řádky", isOn: $showDeleted)
                 .toggleStyle(.checkbox)
                 .help("Zobrazit i řádky, které PR odstranil (červeně, na původním místě)")
@@ -87,9 +110,67 @@ struct FullFileSheet: View {
                 let l = shown.indices.contains(scroll.index) ? shown[scroll.index] : nil
                 session.openInEditor(path: request.path, line: max(1, l?.new ?? 1))
             }
-            Button("Zavřít") { dismiss() }.keyboardShortcut(commentRequest == nil ? .cancelAction : nil)
+            Button("Zavřít") { dismiss() }.keyboardShortcut(commentRequest == nil && peek == nil ? .cancelAction : nil)
         }
         .padding(12)
+    }
+
+    // MARK: Search
+
+    private var searchBar: some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Hledat v souboru (⌘F)", text: $query)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .onSubmit { step(1) }
+                    .onKeyPress(.escape) {
+                        guard !query.isEmpty else { return .ignored }   // empty: Esc closes the modal as usual
+                        query = ""; return .handled
+                    }
+                if !query.isEmpty {
+                    Text(hits.isEmpty ? "0" : "\(hitIndex + 1)/\(hits.count)")
+                        .font(.caption.monospacedDigit()).foregroundStyle(hits.isEmpty ? .red : .secondary)
+                }
+            }
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .frame(width: 240)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+            Button { step(-1) } label: { Image(systemName: "chevron.left") }
+                .keyboardShortcut("g", modifiers: [.command, .shift]).help("Předchozí výskyt (⇧⌘G)").disabled(hits.isEmpty)
+            Button { step(1) } label: { Image(systemName: "chevron.right") }
+                .keyboardShortcut("g", modifiers: .command).help("Další výskyt (⏎ nebo ⌘G)").disabled(hits.isEmpty)
+            // ⌘F focuses the search field
+            Button("") { searchFocused = true }.keyboardShortcut("f", modifiers: .command).opacity(0).frame(width: 0, height: 0)
+        }
+    }
+
+    private func updateHits(jump: Bool) {
+        hits = FullFileBuilder.search(shown, query: query)
+        // Start at the first match at or after what is on screen now.
+        hitIndex = hits.firstIndex { $0.row >= scroll.index } ?? 0
+        if jump, !hits.isEmpty { scroll = FullFileScroll(index: hits[hitIndex].row, token: scroll.token + 1, highlight: false) }
+    }
+
+    private func step(_ d: Int) {
+        guard !hits.isEmpty else { return }
+        hitIndex = (hitIndex + d + hits.count) % hits.count
+        scroll = FullFileScroll(index: hits[hitIndex].row, token: scroll.token + 1, highlight: false)
+    }
+
+    /// Scrolls to a head line (used by the peek panel's "show in the whole file").
+    private func show(newLine: Int) {
+        if let i = shown.firstIndex(where: { $0.new == newLine && $0.kind != .deletion }) {
+            scroll = FullFileScroll(index: i, token: scroll.token + 1)
+        }
+    }
+
+    private func openPeek(_ hit: SymbolIndex.WordHit, line: Int?) {
+        let m = PeekModel(query: hit.word)
+        peek = m
+        session.navigate(hit, fromPath: request.path, line: line, in: m)
     }
 
     @ViewBuilder
@@ -104,7 +185,10 @@ struct FullFileSheet: View {
             ProgressView("Načítám soubor…")
         } else {
             FullFileView(lines: shown, ext: (request.path as NSString).pathExtension.lowercased(), scroll: scroll,
-                         markers: markers, onComment: comment(rows:), onMarker: open(_:))
+                         markers: markers, onComment: comment(rows:), onMarker: open(_:),
+                         searchHits: Dictionary(grouping: hits, by: \.row).mapValues { $0.map(\.range) },
+                         currentHit: hits.indices.contains(hitIndex) ? hits[hitIndex] : nil,
+                         canNavigate: { session.isNavigable($0) }, onSymbol: openPeek)
         }
     }
 
@@ -172,6 +256,8 @@ struct FullFileSheet: View {
 struct FullFileScroll: Equatable {
     var index: Int
     var token: Int
+    /// Highlight the whole line (jumps); search highlights just the match.
+    var highlight = true
 }
 
 /// Comments on one line of the whole-file view.
@@ -190,6 +276,10 @@ struct FullFileView: NSViewRepresentable {
     var markers: [Int: FullFileMarker]
     var onComment: (ClosedRange<Int>) -> Void
     var onMarker: (FullFileMarker) -> Void
+    var searchHits: [Int: [NSRange]]
+    var currentHit: (row: Int, range: NSRange)?
+    var canNavigate: (SymbolIndex.WordHit) -> Bool
+    var onSymbol: (SymbolIndex.WordHit, Int?) -> Void
 
     final class Coordinator { var lastToken = -1 }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -212,6 +302,10 @@ struct FullFileView: NSViewRepresentable {
         doc.onComment = onComment
         doc.onMarker = onMarker
         doc.markers = markers
+        doc.searchHits = searchHits
+        doc.currentHit = currentHit
+        doc.canNavigate = canNavigate
+        doc.onSymbol = onSymbol
         doc.needsDisplay = true
         if doc.lines != lines || doc.ext != ext {
             doc.lines = lines
@@ -224,7 +318,7 @@ struct FullFileView: NSViewRepresentable {
         }
         if context.coordinator.lastToken != scroll.token {
             context.coordinator.lastToken = scroll.token
-            doc.target = scroll.index
+            doc.target = scroll.highlight ? scroll.index : -1
             doc.needsDisplay = true
             Self.scroll(sv, doc: doc, to: scroll.index, attempts: 20)
         }
@@ -232,6 +326,10 @@ struct FullFileView: NSViewRepresentable {
 }
 
 extension FullFileView {
+    static func dismantleNSView(_ sv: NSScrollView, coordinator: Coordinator) {
+        (sv.documentView as? FullFileDocView)?.teardown()
+    }
+
     /// Puts the line about a third from the top. The sheet may not be laid out yet on the first pass, so wait for a size.
     static func scroll(_ sv: NSScrollView, doc: FullFileDocView, to index: Int, attempts: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
@@ -261,6 +359,13 @@ final class FullFileDocView: NSView, NSUserInterfaceValidations {
     /// Line under the mouse – shows the blue "+" in the gutter.
     private var hoverRow: Int?
     private var moveArea: NSTrackingArea?
+    var searchHits: [Int: [NSRange]] = [:]
+    var currentHit: (row: Int, range: NSRange)?
+    var canNavigate: ((SymbolIndex.WordHit) -> Bool)?
+    var onSymbol: ((SymbolIndex.WordHit, Int?) -> Void)?
+    /// ⌘-hover link (row, start column, length).
+    private var link: (row: Int, start: Int, length: Int)?
+    private var flagsMonitor: Any?
     static let badgeRect = NSRect(x: 2, y: 2, width: 14, height: 14)   // relative to a line
     static let plusX: CGFloat = 78
 
@@ -316,7 +421,20 @@ final class FullFileDocView: NSView, NSUserInterfaceValidations {
             }
             let marker = l.kind == .addition ? "+" : l.kind == .deletion ? "−" : " "
             (marker as NSString).draw(at: NSPoint(x: 98, y: y + 1), withAttributes: [.font: Theme.font, .foregroundColor: Theme.secondary])
+            for r in searchHits[i] ?? [] {
+                let current = currentHit.map { $0.row == i && $0.range == r } ?? false
+                (current ? NSColor.systemOrange : Theme.searchHit).setFill()
+                NSBezierPath(roundedRect: NSRect(x: Self.textX + CGFloat(r.location) * cw - 1, y: y + 1,
+                                                 width: CGFloat(r.length) * cw + 2, height: Self.lineH - 2), xRadius: 2, yRadius: 2).fill()
+            }
             Highlighter.attributed(l.text, ext: ext).draw(at: NSPoint(x: Self.textX, y: y + 1))
+            if let k = link, k.row == i {
+                let r = NSRect(x: Self.textX + CGFloat(k.start) * cw, y: y, width: CGFloat(k.length) * cw, height: Self.lineH)
+                Theme.accent.withAlphaComponent(0.14).setFill()
+                NSBezierPath(roundedRect: r.insetBy(dx: -1, dy: 0), xRadius: 3, yRadius: 3).fill()
+                Theme.accent.setFill()
+                NSRect(x: r.minX, y: r.maxY - 2.5, width: r.width, height: 1.5).fill()
+            }
             if let sel, i >= sel.start.row, i <= sel.end.row {
                 let len = text(i).utf16.count
                 let lo = i == sel.start.row ? min(sel.start.col, len) : 0
@@ -361,7 +479,40 @@ final class FullFileDocView: NSView, NSUserInterfaceValidations {
 
     private func lineRect(_ r: Int) -> NSRect { NSRect(x: 0, y: Self.top + CGFloat(r) * Self.lineH, width: bounds.width, height: Self.lineH) }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, flagsMonitor == nil else { return }
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
+            self?.updateLink(windowPoint: self?.window?.mouseLocationOutsideOfEventStream, flags: e.modifierFlags)
+            return e
+        }
+    }
+
+    func teardown() {
+        if let m = flagsMonitor { NSEvent.removeMonitor(m) }
+        flagsMonitor = nil
+    }
+
+    /// Identifier under a point (⌘-click target).
+    private func symbol(at p: NSPoint) -> (hit: SymbolIndex.WordHit, row: Int)? {
+        guard p.x >= Self.textX, let r = row(at: p) else { return nil }
+        guard let h = SymbolIndex.word(in: text(r), at: Int((p.x - Self.textX) / Theme.charWidth)) else { return nil }
+        return (h, r)
+    }
+
+    private func updateLink(windowPoint: NSPoint?, flags: NSEvent.ModifierFlags) {
+        var new: (row: Int, start: Int, length: Int)?
+        if flags.contains(.command), let wp = windowPoint, let (h, r) = symbol(at: convert(wp, from: nil)), canNavigate?(h) ?? true {
+            new = (r, h.start, h.length)
+        }
+        if new?.row == link?.row && new?.start == link?.start { return }
+        if let old = link { setNeedsDisplay(lineRect(old.row)) }
+        link = new
+        if let n = new { setNeedsDisplay(lineRect(n.row)); NSCursor.pointingHand.set() } else { NSCursor.iBeam.set() }
+    }
+
     override func mouseMoved(with event: NSEvent) {
+        updateLink(windowPoint: event.locationInWindow, flags: event.modifierFlags)
         let p = convert(event.locationInWindow, from: nil)
         let r = row(at: p)
         if r != hoverRow {
@@ -403,6 +554,14 @@ final class FullFileDocView: NSView, NSUserInterfaceValidations {
         if p0.x < Self.gutterW, let r = row(at: p0) {
             if let m = markers[r], p0.x < Self.badgeRect.maxX + 2 { onMarker?(m); return }
             if let rows = commentRows(clicked: r) { onComment?(rows) }
+            return
+        }
+        // ⌘-click on a symbol → definition / usages (like in the diff)
+        if event.modifierFlags.contains(.command), let (h, r) = symbol(at: p0) {
+            link = nil
+            setNeedsDisplay(lineRect(r))
+            let l = lines[r]
+            onSymbol?(h, l.kind == .deletion ? nil : l.new)
             return
         }
         target = -1

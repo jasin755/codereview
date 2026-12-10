@@ -5,7 +5,21 @@ import SwiftUI
 struct PeekSheet: View {
     var session: ReviewSession
     @Bindable var model: PeekModel
+    /// Embedded in another view (the whole-file modal) instead of being its own sheet.
+    var embedded: Embedding? = nil
     @Environment(\.dismiss) private var dismiss
+
+    struct Embedding {
+        /// Closes just the peek panel.
+        var close: () -> Void
+        /// "Ukázat v diffu": closes the host too.
+        var closeAll: () -> Void
+        /// The file the host shows, and how to jump there instead of peeking.
+        var hostPath: String
+        var showInHost: (Int) -> Void
+    }
+
+    private func close() { if let embedded { embedded.close() } else { dismiss() } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,7 +32,10 @@ struct PeekSheet: View {
                     .frame(minWidth: 500)
             }
         }
-        .frame(minWidth: 1100, idealWidth: 1250, minHeight: 720, idealHeight: 820)
+        .frame(minWidth: embedded == nil ? 1100 : nil, idealWidth: embedded == nil ? 1250 : nil,
+               maxWidth: embedded == nil ? nil : .infinity,
+               minHeight: embedded == nil ? 720 : nil, idealHeight: embedded == nil ? 820 : nil,
+               maxHeight: embedded == nil ? nil : .infinity)
     }
 
     private var header: some View {
@@ -40,16 +57,19 @@ struct PeekSheet: View {
                 Text("⌘-klik / dvojklik na symbol = další skok").font(.caption).foregroundStyle(.tertiary)
             }
             Button("Najít použití „\(model.query)“") { session.findUsages(model.query, in: model) }
+            if let c = model.current, let embedded, c.path == embedded.hostPath {
+                Button("Ukázat v celém souboru") { embedded.showInHost(c.line); embedded.close() }
+            }
             if let c = model.current, session.isChangedFile(c.path) {
                 Button("Ukázat v diffu") {
                     session.reveal(path: c.path, line: c.line, side: .right)
-                    dismiss()
+                    if let embedded { embedded.closeAll() } else { dismiss() }
                 }
             }
             if let c = model.current {
                 Button("Otevřít v Xcode") { session.openInEditor(path: c.path, line: c.line) }
             }
-            Button("Zavřít") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button(embedded == nil ? "Zavřít" : "Zpět na soubor") { close() }.keyboardShortcut(.cancelAction)
         }
         .padding(10)
     }

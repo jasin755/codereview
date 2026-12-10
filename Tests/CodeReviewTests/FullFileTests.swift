@@ -78,6 +78,18 @@ final class FullFileTests: XCTestCase {
         XCTAssertEqual(r.text, " a\n+B\n c")
     }
 
+    func testSearch() {
+        let m = [FullFileLine(kind: .context, old: 1, new: 1, text: "\tlet store = Store()"),
+                 FullFileLine(kind: .addition, old: 0, new: 2, text: "store.send(.tap) // STORE"),
+                 FullFileLine(kind: .context, old: 2, new: 3, text: "}")]
+        let hits = FullFileBuilder.search(m, query: "store")
+        XCTAssertEqual(hits.map(\.row), [0, 0, 1, 1])
+        // columns are in the displayed text (tab = 4 spaces), case-insensitive
+        XCTAssertEqual(hits.map(\.range.location), [8, 16, 0, 20])
+        XCTAssertTrue(FullFileBuilder.search(m, query: "").isEmpty)
+        XCTAssertTrue(FullFileBuilder.search(m, query: "nothing").isEmpty)
+    }
+
     func testLineSplitting() {
         XCTAssertEqual(FullFileBuilder.lines(of: Data("a\nb\n".utf8)), ["a", "b"])
         XCTAssertEqual(FullFileBuilder.lines(of: Data("a\r\nb".utf8)), ["a", "b"])

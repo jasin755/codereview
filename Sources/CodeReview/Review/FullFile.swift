@@ -64,6 +64,23 @@ enum FullFileBuilder {
         return (side, lo, hi, texts.joined(separator: "\n"))
     }
 
+    /// Case-insensitive matches of `query` per line, in columns of the displayed (tab-expanded) text.
+    static func search(_ lines: [FullFileLine], query: String) -> [(row: Int, range: NSRange)] {
+        guard !query.isEmpty else { return [] }
+        var out: [(row: Int, range: NSRange)] = []
+        for (i, l) in lines.enumerated() {
+            let t = l.text.replacingOccurrences(of: "\t", with: "    ") as NSString
+            var r = t.range(of: query, options: .caseInsensitive)
+            while r.location != NSNotFound {
+                out.append((i, r))
+                let next = r.location + max(1, r.length)
+                guard next < t.length else { break }
+                r = t.range(of: query, options: .caseInsensitive, range: NSRange(location: next, length: t.length - next))
+            }
+        }
+        return out
+    }
+
     /// File content split into lines the way `git diff` counts them (a trailing newline does not add a line).
     static func lines(of data: Data) -> [String] {
         let s = String(decoding: data, as: UTF8.self)
