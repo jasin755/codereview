@@ -42,8 +42,13 @@ Nastavení (⌘,):
 - **Skip vzory** (snapshoty, xcassets, generované soubory) jde hromadně označit jako zobrazené.
 - **AI**: Claude pracuje v checkoutu PR head a dostane `files.tsv`, `pr.diff` a `context.md`. Nálezy vrací v bloku `findings`
   už rozdělené do skupin podle druhu problému, každou s jedním společným komentářem. Okno hromadného komentování má skupiny
-  vlevo a komentář + místa vybrané skupiny vpravo; skupiny jde přejmenovat a sloučit, nálezy přesouvat. Když Claude skupiny
+  vlevo a komentář + místa vybrané skupiny vpravo; skupiny jde přejmenovat a sloučit, nálezy přesouvat. Komentář jde přidat
+  jen k vybrané skupině (⇧⌘⏎) i ke všem najednou (⌘⏎); okno zůstane otevřené a přejde na další skupinu. Úryvky kódu jdou
+  posouvat do strany a označovat. Když Claude skupiny
   nevrátí (starší odpovědi), roztřídí se nálezy samostatným krátkým dotazem. Rozpracovaný stav se ukládá ke zprávě v chatu.
+- **Výběr textu v diffu**: tažením přes řádky, dvojklik vybere slovo, trojklik řádek, ⇧-klik výběr rozšíří, `⌘C` kopíruje
+  (bez vybraného textu zkopíruje vybrané řádky). Pravým tlačítkem jde výběr nebo symbol pod myší rovnou *vložit do chatu
+  s Claudem*. Řádky pod výběrem se zároveň vyberou, takže `c` / `a` fungují na stejném rozsahu.
 - **Review** se odesílá jako GitHub review (inline komentáře po dávkách 50). Řádky mimo diff odejdou jako komentáře k souboru.
 
 ## Navigace v kódu (⌘-klik)

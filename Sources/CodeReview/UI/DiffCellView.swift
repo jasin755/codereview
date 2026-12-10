@@ -19,6 +19,7 @@ final class DiffCellView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(p) else { return super.mouseDown(with: event) }
         if let hit = hotspots.last(where: { $0.0.contains(p) }) {
             hit.1()
             return
@@ -46,6 +47,12 @@ final class DiffCellView: NSView {
                 return false
             }
             if handled { return }
+        }
+        // anywhere else in a code line → text selection (drag, double/triple click); a plain click selects the row
+        if !overlay, let row, row.kind == .line || row.kind == .split, let c = coordinator,
+           !event.modifierFlags.contains(.command), !event.modifierFlags.contains(.control) {
+            MainActor.assumeIsolated { c.trackTextSelection(mouseDown: event, row: rowIndex) }
+            return
         }
         super.mouseDown(with: event)
     }
@@ -258,6 +265,7 @@ final class DiffCellView: NSView {
         let ext = (f.path as NSString).pathExtension.lowercased()
         let str = codeString(l, ext: ext, word: wordRange(f, hunk: Int(row.hunk), idx: Int(row.a), c: c), s: s, c: c)
         str.draw(at: NSPoint(x: c.unifiedTextX, y: 2))
+        drawTextSelection(side: nil, textX: c.unifiedTextX, c: c)
         if hovering { drawPlus(at: NSPoint(x: g * 2 - 10, y: 1)) }
     }
 
@@ -281,6 +289,7 @@ final class DiffCellView: NSView {
             NSRect(x: x0 + g + 14, y: 0, width: half - g - 16, height: bounds.height).clip()
             codeString(l, ext: ext, word: wordRange(f, hunk: Int(row.hunk), idx: idx, c: c), s: s, c: c)
                 .draw(at: NSPoint(x: x0 + g + 16, y: 2))
+            drawTextSelection(side: side, textX: x0 + g + 16, c: c)
             NSGraphicsContext.restoreGraphicsState()
         }
         Theme.headerBorder.setFill()
@@ -289,6 +298,15 @@ final class DiffCellView: NSView {
             if row.a >= 0 { drawPlus(at: NSPoint(x: g - 10, y: 1)) }
             if row.b >= 0 { drawPlus(at: NSPoint(x: half + g - 10, y: 1)) }
         }
+    }
+
+    @MainActor private func drawTextSelection(side: Side?, textX: CGFloat, c: DiffTableView.Coordinator) {
+        guard !overlay, let sel = c.selectedColumns(row: rowIndex, side: side) else { return }
+        let cw = Theme.charWidth
+        let w = CGFloat(sel.hi - sel.lo) * cw + (sel.extendsPastEnd ? cw / 2 : 0)
+        let color = window?.isKeyWindow == true ? NSColor.selectedTextBackgroundColor : NSColor.unemphasizedSelectedTextBackgroundColor
+        color.withAlphaComponent(0.55).setFill()
+        NSRect(x: textX + CGFloat(sel.lo) * cw, y: 0, width: w, height: bounds.height).fill(using: .sourceOver)
     }
 
     private func drawLink() {

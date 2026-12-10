@@ -102,6 +102,13 @@ final class ReviewSession {
     var showSubmit = false
     var interdiffComment: DraftComment?
     var selectionForAI: String?
+    /// Text to append to the chat input (from the diff's context menu); consumed by AIChatView.
+    var pendingAIInsert: String?
+
+    func insertIntoAI(_ text: String) {
+        pendingAIInsert = text
+        NotificationCenter.default.post(name: .focusAI, object: nil)
+    }
 
     // Code navigation (⌘-click)
     var symbolIndex: SymbolIndex?
@@ -789,11 +796,12 @@ final class ReviewSession {
         bulkReview = model
     }
 
-    /// Adds one draft comment per selected finding for every group that has a comment. Returns the number of comments.
+    /// Adds one draft comment per selected finding for every group that has a comment (`only`: just that group).
+    /// Returns the number of comments.
     @discardableResult
-    func applyBulkReview(_ model: BulkReviewModel) -> Int {
+    func applyBulkReview(_ model: BulkReviewModel, only: UUID? = nil) -> Int {
         var count = 0
-        for g in model.readyGroups {
+        for g in model.readyGroups where only == nil || g.id == only {
             let picked = model.selectedFindings(in: g)
             applyBulkComment(picked, body: g.comment.trimmingCharacters(in: .whitespacesAndNewlines))
             model.markApplied(picked)

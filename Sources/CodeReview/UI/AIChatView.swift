@@ -81,6 +81,16 @@ struct AIChatView: View {
             .padding(10)
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusAI)) { _ in focused = true }
+        .onAppear(perform: consumeInsert)
+        .onChange(of: session.pendingAIInsert) { _, _ in consumeInsert() }
+    }
+
+    private func consumeInsert() {
+        guard let t = session.pendingAIInsert else { return }
+        session.pendingAIInsert = nil
+        if !input.isEmpty, !input.hasSuffix(" "), !input.hasSuffix("\n") { input += " " }
+        input += t
+        focused = true
     }
 
     private var intro: some View {

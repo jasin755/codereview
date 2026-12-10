@@ -134,6 +134,16 @@ final class BulkReviewModel: Identifiable {
 
     // MARK: Result
 
+    /// Confirmation shown in the sheet after comments were added (the sheet stays open).
+    var lastResult: String?
+
+    /// After a group got its comments: the next group that still has selected places, else stay.
+    func advanceAfterApplying(from id: UUID) {
+        guard let i = groups.firstIndex(where: { $0.id == id }) else { return }
+        let order = groups[(i + 1)...] + groups[..<i]
+        if let next = order.first(where: { !selectedFindings(in: $0).isEmpty }) { currentGroupId = next.id }
+    }
+
     func markApplied(_ findings: [Finding]) {
         let ids = findings.map(\.id)
         applied.formUnion(ids)

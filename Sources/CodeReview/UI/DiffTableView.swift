@@ -103,6 +103,8 @@ struct DiffTableView: NSViewRepresentable {
         var lastScrollToken = -1
         var searchText = ""
         var rows: [Row] = []
+        /// Character selection in the code (see DiffTextSelection.swift).
+        var textSel: TextSelection?
         private var pairCache: [Int: [Int: Int]] = [:]
         private var reportedFile: Int?
         private var suppressReportUntil = Date.distantPast
@@ -126,6 +128,7 @@ struct DiffTableView: NSViewRepresentable {
                 }
             }
             rows = session.rows
+            textSel = nil
             pairCache.removeAll()
             hoverRow = nil
             hover = nil
@@ -476,11 +479,25 @@ struct DiffTableView: NSViewRepresentable {
                 let row = rows[r]
                 let f = session.files[Int(row.file)]
                 if row.kind == .line || row.kind == .split {
+                    if let sel = textSel, !(sel.start.row...sel.end.row).contains(r) { setTextSelection(nil) }
+                    if let text = selectedText() {
+                        let short = text.count > 40 ? String(text.prefix(40)) + "…" : text
+                        let label = short.contains("\n") ? "výběr" : "„\(short)“"
+                        menu.addItem(item("Kopírovat \(label) (⌘C)") { [weak self] in self?.copySelection() })
+                        menu.addItem(item("Vložit \(label) do chatu s Claudem") { [weak self] in self?.session.insertIntoAI(text) })
+                        menu.addItem(.separator())
+                    }
                     if let win = table.window {
                         let pt = table.convert(win.mouseLocationOutsideOfEventStream, from: nil)
                         let cellPt = NSPoint(x: pt.x, y: pt.y - table.rect(ofRow: r).minY)
                         if let d = symbol(at: cellPt, row: row, width: table.rect(ofRow: r).width) {
                             let hit = d.hit
+                            if textSel == nil {
+                                menu.addItem(item("Kopírovat „\(hit.word)“") {
+                                    NSPasteboard.general.clearContents(); NSPasteboard.general.setString(hit.word, forType: .string)
+                                })
+                                menu.addItem(item("Vložit „\(hit.word)“ do chatu s Claudem") { [weak self] in self?.session.insertIntoAI(hit.word) })
+                            }
                             menu.addItem(item("Přejít na definici „\(hit.word)“ (⌘-klik)") { [weak self] in
                                 self?.session.goToDefinition(word: hit.word, isMember: hit.isMember, fromPath: f.path)
                             })
@@ -598,6 +615,19 @@ final class DiffNSTableView: NSTableView {
     }
 
     override var acceptsFirstResponder: Bool { true }
+
+    @objc func copy(_ sender: Any?) {
+        guard let c = coordinator else { return }
+        MainActor.assumeIsolated { c.copySelection() }
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(copy(_:)) {
+            guard let c = coordinator else { return false }
+            return MainActor.assumeIsolated { c.copyableText() != nil }
+        }
+        return super.validateUserInterfaceItem(item)
+    }
 }
 
 final class DiffRowView: NSTableRowView {

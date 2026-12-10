@@ -36,26 +36,41 @@ extension ReviewSession {
 
 struct ExcerptView: View {
     var lines: [ExcerptLine]
+    @State private var visibleWidth: CGFloat = 0
+    private static let font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+    private static let charWidth = ("M" as NSString).size(withAttributes: [.font: font]).width
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(lines) { l in
-                HStack(spacing: 6) {
-                    Text(l.number > 0 ? "\(l.number)" : "").frame(width: 44, alignment: .trailing).foregroundStyle(.secondary)
-                    Text(l.kind == .addition ? "+" : l.kind == .deletion ? "−" : " ").foregroundStyle(.secondary)
-                    Text(l.text.replacingOccurrences(of: "\t", with: "    ")).lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .font(.system(size: 11.5, design: .monospaced))
-                .padding(.vertical, 1)
-                .background(bg(l))
-                .overlay(alignment: .leading) {
-                    if l.highlighted { Rectangle().fill(Color.accentColor).frame(width: 3) }
+        let texts = lines.map { $0.text.replacingOccurrences(of: "\t", with: "    ") }
+        // Long lines scroll sideways instead of being cut off; every row is as wide as the widest one so the
+        // added/removed backgrounds run across the whole snippet.
+        let contentWidth = 44 + 6 + 10 + 6 + CGFloat(texts.map(\.count).max() ?? 0) * Self.charWidth + 12
+        let rowWidth = max(contentWidth, visibleWidth)
+        ScrollView(.horizontal) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(lines.enumerated()), id: \.element.id) { i, l in
+                    HStack(spacing: 6) {
+                        Text(l.number > 0 ? "\(l.number)" : "").frame(width: 44, alignment: .trailing).foregroundStyle(.secondary)
+                        Text(l.kind == .addition ? "+" : l.kind == .deletion ? "−" : " ").foregroundStyle(.secondary).frame(width: 10)
+                        Text(texts[i]).fixedSize().textSelection(.enabled)
+                        Spacer(minLength: 0)
+                    }
+                    .font(Font(Self.font))
+                    .padding(.vertical, 1)
+                    .frame(width: rowWidth, alignment: .leading)
+                    .background(bg(l))
+                    .overlay(alignment: .leading) {
+                        if l.highlighted { Rectangle().fill(Color.accentColor).frame(width: 3) }
+                    }
                 }
             }
         }
+        .scrollIndicators(contentWidth > visibleWidth ? .visible : .hidden)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { visibleWidth = $0 }
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
     }
+
     func bg(_ l: ExcerptLine) -> Color {
         switch l.kind {
         case .addition: return Color(nsColor: Theme.addBg)

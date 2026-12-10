@@ -25,6 +25,17 @@ struct BulkReviewSheet: View {
 
     private func regroup() { Task { await session.regroupBulkReview(model) } }
 
+    /// Adds the comments and keeps the sheet open, so each group can get its own wording one after another.
+    private func apply(only: UUID?) {
+        let current = model.currentGroupId
+        let groups = model.readyGroups.filter { only == nil || $0.id == only }.count
+        let places = session.applyBulkReview(model, only: only)
+        guard places > 0 else { return }
+        model.lastResult = "Přidáno: \(groups) \(czPlural(groups, "komentář", "komentáře", "komentářů")) k \(places) \(czPlural(places, "místu", "místům", "místům")) – najdeš je jako koncepty v diffu"
+        if let next = model.pendingGroups.first { model.currentGroupId = next.id }
+        else if let current { model.advanceAfterApplying(from: current) }
+    }
+
     // MARK: Header
 
     private var header: some View {
@@ -129,15 +140,18 @@ struct BulkReviewSheet: View {
             let sel = model.selectedFindings(in: g).count
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
-                    TextField("Název skupiny", text: Binding(get: { g.title }, set: { model.rename(g.id, to: $0) }))
-                        .textFieldStyle(.plain)
-                        .font(.title3.bold())
+                    DraftField(value: g.title, commit: { model.rename(g.id, to: $0) }) { text in
+                        TextField("Název skupiny", text: text)
+                            .textFieldStyle(.plain)
+                            .font(.title3.bold())
+                    }
                     Menu("Sloučit do…") { mergeMenuItems(g) }
                         .fixedSize()
                         .disabled(model.groups.count < 2)
                 }
-                TextEditor(text: Binding(get: { g.comment }, set: { model.setComment($0, for: g.id) }))
-                    .font(.body)
+                DraftField(value: g.comment, commit: { model.setComment($0, for: g.id) }) { text in
+                    TextEditor(text: text).font(.body)
+                }
                     .frame(height: 96)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
                     .overlay(alignment: .topLeading) {
@@ -146,9 +160,16 @@ struct BulkReviewSheet: View {
                                 .padding(.horizontal, 5).allowsHitTesting(false)
                         }
                     }
-                Text(sel == 0 ? "V této skupině není nic zaškrtnuto – komentář se nepřidá."
-                              : "Komentář se přidá k \(sel) \(czPlural(sel, "zaškrtnutému místu", "zaškrtnutým místům", "zaškrtnutým místům")) této skupiny.")
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Text(sel == 0 ? (model.isApplied(g) ? "Komentáře této skupiny jsou přidané." : "V této skupině není nic zaškrtnuto – komentář se nepřidá.")
+                                  : "Komentář se přidá k \(sel) \(czPlural(sel, "zaškrtnutému místu", "zaškrtnutým místům", "zaškrtnutým místům")) této skupiny.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Přidat k \(sel) \(czPlural(sel, "místu", "místům", "místům")) této skupiny") { apply(only: g.id) }
+                        .keyboardShortcut(.return, modifiers: [.command, .shift])
+                        .help("Přidá komentář jen k této skupině, okno zůstane otevřené a přejde se na další skupinu (⇧⌘⏎).")
+                        .disabled(sel == 0 || !model.hasComment(g))
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(g.findings) { f in card(f, group: g) }
@@ -229,6 +250,9 @@ struct BulkReviewSheet: View {
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(ready.isEmpty ? "Nic k přidání" : "Připraveno: \(what)").font(.headline)
+                if let r = model.lastResult {
+                    Label(r, systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+                }
                 if let first = pending.first {
                     Button("\(pending.count) \(czPlural(pending.count, "skupina čeká", "skupiny čekají", "skupin čeká")) na komentář – ukázat") {
                         model.currentGroupId = first.id
@@ -238,15 +262,34 @@ struct BulkReviewSheet: View {
             }
             Spacer()
             Button("Zavřít") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Přidat \(what)") {
-                session.applyBulkReview(model)
-                // Groups that still wait for a comment keep the sheet open instead of being skipped silently.
-                if let next = model.pendingGroups.first { model.currentGroupId = next.id } else { dismiss() }
-            }
+            Button("Přidat vše: \(what)") { apply(only: nil) }
             .keyboardShortcut(.return, modifiers: .command)
             .buttonStyle(.borderedProminent)
             .disabled(ready.isEmpty)
         }
         .padding()
+    }
+}
+
+/// Edits a copy of a model value in local state and writes every change back. Binding a text view straight to a
+/// value captured during `body` (`Binding(get: { g.comment }, …)`) lets SwiftUI read the stale copy after a keystroke,
+/// replace the whole text and throw the cursor to the end. Outside changes (regrouping, merging) still come through.
+private struct DraftField<Content: View>: View {
+    let value: String
+    let commit: (String) -> Void
+    @ViewBuilder let content: (Binding<String>) -> Content
+    @State private var text: String
+
+    init(value: String, commit: @escaping (String) -> Void, @ViewBuilder content: @escaping (Binding<String>) -> Content) {
+        self.value = value
+        self.commit = commit
+        self.content = content
+        _text = State(initialValue: value)
+    }
+
+    var body: some View {
+        content($text)
+            .onChange(of: text) { _, new in if new != value { commit(new) } }
+            .onChange(of: value) { _, new in if new != text { text = new } }
     }
 }

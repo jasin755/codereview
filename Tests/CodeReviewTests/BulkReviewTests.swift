@@ -25,6 +25,25 @@ final class BulkReviewTests: XCTestCase {
         XCTAssertTrue(m.pendingGroups.isEmpty)
     }
 
+    func testApplyOneGroupAtATime() {
+        let m = BulkReviewModel(findings: [f(1, "A", suggested: "a"), f(2, "A"), f(3, "B", suggested: "b"), f(4, "C", suggested: "c")])
+        let (a, b, c) = (m.groups[0], m.groups[1], m.groups[2])
+        m.setComment("vlastní text pro A", for: a.id)
+        // what applyBulkReview(only:) does for one group
+        let picked = m.selectedFindings(in: a)
+        m.markApplied(picked)
+        XCTAssertTrue(m.isApplied(m.groups[0]))
+        XCTAssertEqual(m.readyGroups.map(\.id), [b.id, c.id])   // the other groups keep their own comments
+        m.advanceAfterApplying(from: a.id)
+        XCTAssertEqual(m.currentGroupId, b.id)
+        m.markApplied(m.selectedFindings(in: m.groups[1]))
+        m.advanceAfterApplying(from: b.id)
+        XCTAssertEqual(m.currentGroupId, c.id)
+        m.markApplied(m.selectedFindings(in: m.groups[2]))
+        m.advanceAfterApplying(from: c.id)                       // nothing left: stays on the last group
+        XCTAssertEqual(m.currentGroupId, c.id)
+    }
+
     func testMoveAndMerge() {
         let m = BulkReviewModel(findings: [f(1, "A"), f(2, "A"), f(3, "B", suggested: "b")])
         let a = m.groups[0], b = m.groups[1]
