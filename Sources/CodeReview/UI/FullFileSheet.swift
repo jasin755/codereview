@@ -11,6 +11,8 @@ struct FullFileSheet: View {
     @State private var showDeleted = true
     @State private var scroll = FullFileScroll(index: 0, token: 0)
     @State private var currentChange = 0
+    /// Comment editor opened from this modal (a sheet on top of it, so the file stays open).
+    @State private var commentRequest: CommentDraftRequest?
     /// Size of the review window behind the sheet, read once – the sheet fills most of it.
     @State private var hostSize = NSApp.mainWindow?.frame.size ?? CGSize(width: 1300, height: 900)
 
@@ -27,6 +29,17 @@ struct FullFileSheet: View {
             header
             Divider()
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                // The comment editor floats over the code (a sheet on top of this sheet is unreliable on macOS).
+                .overlay(alignment: .bottom) {
+                    if let req = commentRequest {
+                        CommentEditorSheet(session: session, request: req, onClose: { commentRequest = nil })
+                            .id(req.id)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
+                            .shadow(radius: 12)
+                            .padding(.bottom, 16)
+                    }
+                }
         }
         .frame(width: max(900, hostSize.width - 80), height: max(560, hostSize.height - 110))
         .task {
@@ -49,6 +62,8 @@ struct FullFileSheet: View {
                     }
                 }
                 .font(.callout)
+                Text("Komentář: klik na číslo řádku (nebo označ řádky a stiskni c) · klik na ikonku upraví existující komentář")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Toggle("Smazané řádky", isOn: $showDeleted)
@@ -72,7 +87,7 @@ struct FullFileSheet: View {
                 let l = shown.indices.contains(scroll.index) ? shown[scroll.index] : nil
                 session.openInEditor(path: request.path, line: max(1, l?.new ?? 1))
             }
-            Button("Zavřít") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("Zavřít") { dismiss() }.keyboardShortcut(commentRequest == nil ? .cancelAction : nil)
         }
         .padding(12)
     }
@@ -88,7 +103,45 @@ struct FullFileSheet: View {
         } else if lines == nil {
             ProgressView("Načítám soubor…")
         } else {
-            FullFileView(lines: shown, ext: (request.path as NSString).pathExtension.lowercased(), scroll: scroll)
+            FullFileView(lines: shown, ext: (request.path as NSString).pathExtension.lowercased(), scroll: scroll,
+                         markers: markers, onComment: comment(rows:), onMarker: open(_:))
+        }
+    }
+
+    // MARK: Comments
+
+    /// Drafts and GitHub threads by displayed line index (deleted lines carry base-side comments).
+    private var markers: [Int: FullFileMarker] {
+        let l = shown
+        var right: [Int: Int] = [:], left: [Int: Int] = [:]
+        for (i, x) in l.enumerated() {
+            if x.kind != .deletion, x.new > 0 { right[x.new] = i }
+            if x.kind == .deletion { left[x.old] = i } else if x.kind == .context, left[x.old] == nil { left[x.old] = i }
+        }
+        var m: [Int: FullFileMarker] = [:]
+        for c in session.state.comments where c.path == request.path {
+            if let i = (c.side == .left ? left : right)[c.line] { m[i, default: FullFileMarker()].drafts.append(c) }
+        }
+        for t in session.threads where t.path == request.path {
+            if let line = t.line, let i = (t.side == .left ? left : right)[line] { m[i, default: FullFileMarker()].threads.append(t) }
+        }
+        return m
+    }
+
+    /// New comment on displayed lines; the side follows the first line (removed line → base side).
+    private func comment(rows: ClosedRange<Int>) {
+        guard let t = FullFileBuilder.commentTarget(shown, rows: rows) else { return }
+        commentRequest = CommentDraftRequest(path: request.path, side: t.side, line: t.end, startLine: t.start < t.end ? t.start : nil,
+                                             lineText: t.text)
+    }
+
+    /// Edits the line's own draft, otherwise replies to its GitHub thread.
+    private func open(_ m: FullFileMarker) {
+        if let c = m.drafts.first {
+            commentRequest = CommentDraftRequest(path: c.path, side: c.side, line: c.line, startLine: c.startLine,
+                                                 lineText: c.lineText, editing: c)
+        } else if let t = m.threads.first {
+            commentRequest = CommentDraftRequest(path: t.path, side: t.side, line: t.line ?? 0, lineText: "", replyTo: t)
         }
     }
 
@@ -121,10 +174,22 @@ struct FullFileScroll: Equatable {
     var token: Int
 }
 
+/// Comments on one line of the whole-file view.
+struct FullFileMarker {
+    var drafts: [DraftComment] = []
+    var threads: [GHThread] = []
+    var tooltip: String {
+        (drafts.map { "Koncept: \($0.body)" } + threads.map { "\($0.root.user?.login ?? "GitHub"): \($0.root.body)" }).joined(separator: "\n\n")
+    }
+}
+
 struct FullFileView: NSViewRepresentable {
     var lines: [FullFileLine]
     var ext: String
     var scroll: FullFileScroll
+    var markers: [Int: FullFileMarker]
+    var onComment: (ClosedRange<Int>) -> Void
+    var onMarker: (FullFileMarker) -> Void
 
     final class Coordinator { var lastToken = -1 }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -136,12 +201,18 @@ struct FullFileView: NSViewRepresentable {
         sv.autohidesScrollers = true
         sv.drawsBackground = true
         sv.backgroundColor = .textBackgroundColor
-        sv.documentView = FullFileDocView()
+        let doc = FullFileDocView()
+        sv.documentView = doc
+        DispatchQueue.main.async { doc.window?.makeFirstResponder(doc) }   // so "c" and ⌘C work right away
         return sv
     }
 
     func updateNSView(_ sv: NSScrollView, context: Context) {
         guard let doc = sv.documentView as? FullFileDocView else { return }
+        doc.onComment = onComment
+        doc.onMarker = onMarker
+        doc.markers = markers
+        doc.needsDisplay = true
         if doc.lines != lines || doc.ext != ext {
             doc.lines = lines
             doc.ext = ext
@@ -184,10 +255,20 @@ final class FullFileDocView: NSView, NSUserInterfaceValidations {
     /// Line briefly highlighted after a jump.
     var target = -1
     var selection: TextSelection?
+    var markers: [Int: FullFileMarker] = [:]
+    var onComment: ((ClosedRange<Int>) -> Void)?
+    var onMarker: ((FullFileMarker) -> Void)?
+    /// Line under the mouse – shows the blue "+" in the gutter.
+    private var hoverRow: Int?
+    private var moveArea: NSTrackingArea?
+    static let badgeRect = NSRect(x: 2, y: 2, width: 14, height: 14)   // relative to a line
+    static let plusX: CGFloat = 78
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+    /// A click into the gutter acts right away, even when the window was not active yet.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private func text(_ i: Int) -> String { lines[i].text.replacingOccurrences(of: "\t", with: "    ") }
 
@@ -219,6 +300,20 @@ final class FullFileDocView: NSView, NSUserInterfaceValidations {
                 let s = String(n) as NSString
                 s.draw(at: NSPoint(x: right - s.size(withAttributes: numAttrs).width, y: y + 2), withAttributes: numAttrs)
             }
+            if let m = markers[i] {
+                let symbol = m.drafts.isEmpty ? "bubble.left.fill" : "text.bubble.fill"
+                let tint: NSColor = m.drafts.isEmpty ? Theme.changedOrange : Theme.accent
+                NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(pointSize: 11, weight: .regular).applying(.init(paletteColors: [tint])))?
+                    .draw(in: Self.badgeRect.offsetBy(dx: 0, dy: y))
+            }
+            if i == hoverRow {
+                let r = NSRect(x: Self.plusX, y: y + 1, width: 16, height: 16)
+                Theme.accent.setFill()
+                NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
+                ("+" as NSString).draw(at: NSPoint(x: r.minX + 4, y: r.minY - 1),
+                                       withAttributes: [.font: NSFont.boldSystemFont(ofSize: 12), .foregroundColor: NSColor.white])
+            }
             let marker = l.kind == .addition ? "+" : l.kind == .deletion ? "−" : " "
             (marker as NSString).draw(at: NSPoint(x: 98, y: y + 1), withAttributes: [.font: Theme.font, .foregroundColor: Theme.secondary])
             Highlighter.attributed(l.text, ext: ext).draw(at: NSPoint(x: Self.textX, y: y + 1))
@@ -248,11 +343,69 @@ final class FullFileDocView: NSView, NSUserInterfaceValidations {
 
     override func resetCursorRects() { addCursorRect(visibleRect, cursor: .iBeam) }
 
+    // MARK: Hover and comments
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let moveArea { removeTrackingArea(moveArea) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        moveArea = a
+    }
+
+    private func row(at p: NSPoint) -> Int? {
+        let r = Int(floor((p.y - Self.top) / Self.lineH))
+        return p.y >= Self.top && r >= 0 && r < lines.count ? r : nil
+    }
+
+    private func lineRect(_ r: Int) -> NSRect { NSRect(x: 0, y: Self.top + CGFloat(r) * Self.lineH, width: bounds.width, height: Self.lineH) }
+
+    override func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let r = row(at: p)
+        if r != hoverRow {
+            if let old = hoverRow { setNeedsDisplay(lineRect(old)) }
+            hoverRow = r
+            if let r { setNeedsDisplay(lineRect(r)) }
+        }
+        let overBadge = r.flatMap { markers[$0] }.map { _ in p.x < Self.badgeRect.maxX + 2 } ?? false
+        toolTip = overBadge ? r.flatMap { markers[$0]?.tooltip } : nil
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if let old = hoverRow { setNeedsDisplay(lineRect(old)) }
+        hoverRow = nil
+        toolTip = nil
+    }
+
+    /// Lines to comment on: the selected lines when there are any, else the given line.
+    private func commentRows(clicked: Int?) -> ClosedRange<Int>? {
+        if let sel = selection, !sel.isEmpty, clicked.map({ (sel.start.row...sel.end.row).contains($0) }) ?? true {
+            return sel.start.row...sel.end.row
+        }
+        return clicked.map { $0...$0 }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .control, .option])
+        if mods.isEmpty, event.charactersIgnoringModifiers == "c", let rows = commentRows(clicked: nil) ?? (target >= 0 ? target...target : nil) {
+            onComment?(rows); return
+        }
+        super.keyDown(with: event)
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard !lines.isEmpty, let window else { return }
         window.makeFirstResponder(self)
-        target = -1
         let p0 = convert(event.locationInWindow, from: nil)
+        // Gutter (line numbers): the comment badge edits, anywhere else starts a new comment.
+        if p0.x < Self.gutterW, let r = row(at: p0) {
+            if let m = markers[r], p0.x < Self.badgeRect.maxX + 2 { onMarker?(m); return }
+            if let rows = commentRows(clicked: r) { onComment?(rows) }
+            return
+        }
+        target = -1
         let pos = position(at: p0)
         var anchor = pos, head = pos
         if event.clickCount == 2 {

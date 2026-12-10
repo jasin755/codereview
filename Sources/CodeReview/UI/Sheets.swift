@@ -85,8 +85,12 @@ struct ExcerptView: View {
 struct CommentEditorSheet: View {
     var session: ReviewSession
     var request: CommentDraftRequest
+    /// Set when shown inside another view (e.g. the whole-file modal) instead of as its own sheet.
+    var onClose: (() -> Void)? = nil
     @State private var text = ""
     @Environment(\.dismiss) private var dismiss
+
+    private func close() { if let onClose { onClose() } else { dismiss() } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -105,15 +109,16 @@ struct CommentEditorSheet: View {
             }
             TextEditor(text: $text)
                 .font(.body)
-                .frame(minHeight: 140)
+                // As a floating panel it must not grow over the whole file behind it.
+                .frame(minHeight: 140, maxHeight: onClose == nil ? .infinity : 160)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
             HStack {
                 Text("Markdown. Koncept se uloží lokálně, na GitHub odejde až s review.").font(.caption).foregroundStyle(.tertiary)
                 Spacer()
-                Button("Zrušit") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Zrušit") { close() }.keyboardShortcut(.cancelAction)
                 Button(request.replyTo != nil ? "Odeslat odpověď" : "Uložit koncept") {
                     session.saveComment(request, body: text)
-                    dismiss()
+                    close()
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && request.editing == nil)

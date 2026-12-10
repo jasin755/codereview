@@ -52,6 +52,8 @@ Nastavení (⌘,):
 - **Celý soubor**: tlačítko *Celý soubor* v hlavičce souboru, klávesa `f` nebo pravé tlačítko na řádku otevře celý soubor
   (verze z PR) se změnami vyznačenými na místě – přidané řádky zeleně, smazané červeně mezi nimi, čísla starých i nových
   řádků. Otevře se na vybraném řádku, mezi změnami jde skákat `⌥↑` / `⌥↓`, smazané řádky jde skrýt, text jde označit a kopírovat.
+  Komentovat jde přímo v něm: klik na číslo řádku (nebo označit řádky a `c`) otevře editor přes kód, ikonka u řádku
+  s komentářem ho upraví (u vlákna z GitHubu odpoví). Okno se přitom nezavírá.
 - **Review** se odesílá jako GitHub review (inline komentáře po dávkách 50). Řádky mimo diff odejdou jako komentáře k souboru.
 
 ## Navigace v kódu (⌘-klik)

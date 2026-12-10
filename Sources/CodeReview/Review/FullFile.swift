@@ -47,6 +47,23 @@ enum FullFileBuilder {
         return out
     }
 
+    /// Where a comment on the given displayed lines goes: the first line decides the side (removed line → base),
+    /// lines of the other side in the range are left out.
+    static func commentTarget(_ lines: [FullFileLine], rows: ClosedRange<Int>) -> (side: Side, start: Int, end: Int, text: String)? {
+        guard !lines.isEmpty else { return nil }
+        let rs = rows.clamped(to: 0...(lines.count - 1))
+        let side: Side = lines[rs.lowerBound].kind == .deletion ? .left : .right
+        var nums: [Int] = [], texts: [String] = []
+        for i in rs {
+            let x = lines[i]
+            guard (x.kind == .deletion ? Side.left : .right) == side else { continue }
+            nums.append(side == .left ? x.old : x.new)
+            texts.append((x.kind == .addition ? "+" : x.kind == .deletion ? "-" : " ") + x.text)
+        }
+        guard let lo = nums.min(), let hi = nums.max(), lo > 0 else { return nil }
+        return (side, lo, hi, texts.joined(separator: "\n"))
+    }
+
     /// File content split into lines the way `git diff` counts them (a trailing newline does not add a line).
     static func lines(of data: Data) -> [String] {
         let s = String(decoding: data, as: UTF8.self)
