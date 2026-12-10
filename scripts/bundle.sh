@@ -16,6 +16,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDisplayName</key><string>Code Review</string>
     <key>CFBundleIdentifier</key><string>cz.codereview.app</string>
     <key>CFBundleExecutable</key><string>CodeReview</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1</string>
     <key>CFBundleVersion</key><string>1</string>
@@ -26,6 +28,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+# App icon: Resources/AppIcon.icon is an Icon Composer document. actool compiles it into Assets.car (layered icon for
+# macOS 26+) and AppIcon.icns (flat fallback for older systems).
+if ! xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" --app-icon AppIcon --platform macosx \
+     --minimum-deployment-target 14.0 --output-partial-info-plist "$(mktemp)" >/dev/null 2>&1; then
+  echo "Ikonu se nepodařilo zkompilovat (chybí Xcode 26+?) – aplikace bude bez ikony."
+fi
 # Stable signature → Keychain "Always Allow" survives rebuilds (ad-hoc signatures change with every build).
 IDENTITY="${CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 '"Apple Development' | sed -E 's/.*"(.*)"/\1/')}"
 if [[ -n "$IDENTITY" ]]; then
