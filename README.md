@@ -12,6 +12,9 @@ Nativní (SwiftUI + AppKit) klient pro review obrovských GitHub PR, kde webové
 Skript podepisuje identitou „Apple Development“ (nebo `CODESIGN_IDENTITY=…`), takže podpis je stabilní a v Klíčence stačí
 jednou zvolit **Vždy povolit**. Ad-hoc podpis by se měnil s každým buildem a Klíčenka by se ptala pořád dokola.
 
+Ikona aplikace je dokument Icon Composeru (`Resources/AppIcon.icon`, vrstvy v SVG). `bundle.sh` ji kompiluje přes `actool`,
+takže je potřeba Xcode 26+; bez něj se aplikace sestaví bez ikony.
+
 Nastavení (⌘,):
 - **GitHub token**: classic PAT (`ghp_…`) se scope `repo`. Fine-grained tokeny musí schválit admin organizace, classic ne.
   Pro SAML SSO ho autorizuješ sám: Settings → Developer settings → Tokens (classic) → *Configure SSO* → *Authorize*.
