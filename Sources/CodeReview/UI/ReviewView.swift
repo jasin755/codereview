@@ -56,8 +56,8 @@ struct ReviewView: View {
         .sheet(item: $session.commentRequest) { req in
             CommentEditorSheet(session: session, request: req)
         }
-        .sheet(isPresented: Binding(get: { session.bulkFindings != nil }, set: { if !$0 { session.bulkFindings = nil } })) {
-            BulkReviewSheet(session: session, findings: session.bulkFindings ?? [])
+        .sheet(item: $session.bulkReview) { model in
+            BulkReviewSheet(session: session, model: model)
         }
         .sheet(item: $session.peek) { model in
             PeekSheet(session: session, model: model)

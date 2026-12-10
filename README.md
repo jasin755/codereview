@@ -31,8 +31,10 @@ Nastavení (⌘,):
   a vyloučení přes `!` (`!Tests`). Tlačítko *Typ* filtruje podle typu změny (přidané/změněné/smazané/přejmenované) a přípon
   (jen vybrané / kromě vybraných). Vše vyfiltrované jde jedním klikem označit jako zobrazené / nezobrazené, s možností *Vrátit*.
 - **Skip vzory** (snapshoty, xcassets, generované soubory) jde hromadně označit jako zobrazené.
-- **AI**: Claude pracuje v checkoutu PR head a dostane `files.tsv`, `pr.diff` a `context.md`. Nálezy vrací v bloku `findings`,
-  ze kterého se otevře okno hromadného komentování.
+- **AI**: Claude pracuje v checkoutu PR head a dostane `files.tsv`, `pr.diff` a `context.md`. Nálezy vrací v bloku `findings`
+  už rozdělené do skupin podle druhu problému, každou s jedním společným komentářem. Okno hromadného komentování má skupiny
+  vlevo a komentář + místa vybrané skupiny vpravo; skupiny jde přejmenovat a sloučit, nálezy přesouvat. Když Claude skupiny
+  nevrátí (starší odpovědi), roztřídí se nálezy samostatným krátkým dotazem. Rozpracovaný stav se ukládá ke zprávě v chatu.
 - **Review** se odesílá jako GitHub review (inline komentáře po dávkách 50). Řádky mimo diff odejdou jako komentáře k souboru.
 
 ## Navigace v kódu (⌘-klik)

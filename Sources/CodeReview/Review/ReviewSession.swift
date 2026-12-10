@@ -96,7 +96,9 @@ final class ReviewSession {
 
     // Sheets
     var commentRequest: CommentDraftRequest?
-    var bulkFindings: [Finding]?
+    var bulkReview: BulkReviewModel?
+    /// Bulk-review state per chat message, so closing the sheet does not lose groups, comments and selection.
+    @ObservationIgnored private var bulkReviews: [UUID: BulkReviewModel] = [:]
     var showSubmit = false
     var interdiffComment: DraftComment?
     var selectionForAI: String?
@@ -761,7 +763,7 @@ final class ReviewSession {
                         self.aiRunning = false
                         self.aiStatus = ""
                         self.persist()
-                        if !findings.isEmpty { self.bulkFindings = findings }
+                        self.openBulkReview(msg)
                     case .failed(let e):
                         self.state.aiMessages.append(AIMessage(role: .error, text: e))
                         self.aiRunning = false
@@ -774,6 +776,59 @@ final class ReviewSession {
                 aiRunning = false
                 aiStatus = ""
             }
+        }
+    }
+
+    // MARK: - Bulk review of AI findings
+
+    func openBulkReview(_ message: AIMessage) {
+        guard let findings = message.findings, !findings.isEmpty else { return }
+        let model = bulkReviews[message.id] ?? BulkReviewModel(findings: findings, messageId: message.id)
+        bulkReviews[message.id] = model
+        bulkReview = model
+    }
+
+    /// Adds one draft comment per selected finding for every group that has a comment. Returns the number of comments.
+    @discardableResult
+    func applyBulkReview(_ model: BulkReviewModel) -> Int {
+        var count = 0
+        for g in model.readyGroups {
+            let picked = model.selectedFindings(in: g)
+            applyBulkComment(picked, body: g.comment.trimmingCharacters(in: .whitespacesAndNewlines))
+            model.markApplied(picked)
+            count += picked.count
+        }
+        saveBulkReview(model)
+        return count
+    }
+
+    /// Stores the current groups and their comments in the chat message the findings came from.
+    func saveBulkReview(_ model: BulkReviewModel) {
+        guard let i = state.aiMessages.firstIndex(where: { $0.id == model.messageId }) else { return }
+        let findings = model.exportFindings()
+        guard state.aiMessages[i].findings != findings else { return }
+        state.aiMessages[i].findings = findings
+        persist()
+    }
+
+    /// Lets Claude sort the findings into groups (short separate call, no tools).
+    func regroupBulkReview(_ model: BulkReviewModel) async {
+        guard !model.grouping else { return }
+        guard let token = Secrets.claudeToken, !token.isEmpty else {
+            model.groupingError = "Chybí Claude token (Nastavení ⌘,)."
+            return
+        }
+        model.grouping = true
+        model.groupingError = nil
+        model.triedAutoGrouping = true
+        defer { model.grouping = false }
+        let findings = model.findings
+        let context = state.aiMessages.first { $0.id == model.messageId }?.text ?? ""
+        do {
+            model.apply(try await ClaudeAgent.groupFindings(findings, context: context, token: token), to: findings)
+            saveBulkReview(model)
+        } catch {
+            model.groupingError = error.localizedDescription
         }
     }
 

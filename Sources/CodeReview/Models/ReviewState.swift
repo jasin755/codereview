@@ -36,12 +36,19 @@ struct Finding: Codable, Identifiable, Hashable {
     var endLine: Int?
     var side: Side
     var reason: String
+    /// Comment suggested for this one place (older answers; newer ones carry a comment per group).
     var suggestedComment: String?
+    /// Kind of problem (e.g. “Force unwrap”). Findings of the same kind form a group that gets one shared comment.
+    var category: String?
+    /// The shared comment of the finding's group.
+    var groupComment: String?
 
-    enum CodingKeys: String, CodingKey { case path, line, endLine, side, reason, suggestedComment }
-    init(path: String, line: Int, endLine: Int?, side: Side, reason: String, suggestedComment: String?) {
+    enum CodingKeys: String, CodingKey { case path, line, endLine, side, reason, suggestedComment, category, groupComment }
+    init(path: String, line: Int, endLine: Int?, side: Side, reason: String, suggestedComment: String?,
+         category: String? = nil, groupComment: String? = nil) {
         self.path = path; self.line = line; self.endLine = endLine; self.side = side
         self.reason = reason; self.suggestedComment = suggestedComment
+        self.category = category; self.groupComment = groupComment
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -51,6 +58,45 @@ struct Finding: Codable, Identifiable, Hashable {
         side = (try? c.decode(Side.self, forKey: .side)) ?? .right
         reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
         suggestedComment = try? c.decode(String.self, forKey: .suggestedComment)
+        category = try? c.decode(String.self, forKey: .category)
+        groupComment = try? c.decode(String.self, forKey: .groupComment)
+    }
+}
+
+/// Findings of one kind, commented together in the bulk review sheet.
+struct FindingGroup: Identifiable, Hashable {
+    var id = UUID()
+    var title: String
+    var comment: String
+    var findings: [Finding]
+
+    static let uncategorized = "Ostatní"
+
+    /// Groups findings by category (case/whitespace-insensitive), in order of first appearance.
+    /// Findings without a category end up in a trailing “Ostatní” group.
+    static func make(_ findings: [Finding]) -> [FindingGroup] {
+        var groups: [FindingGroup] = []
+        var index: [String: Int] = [:]
+        var rest: [Finding] = []
+        for f in findings {
+            let title = (f.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if title.isEmpty { rest.append(f); continue }
+            if let i = index[title.lowercased()] { groups[i].findings.append(f) } else {
+                index[title.lowercased()] = groups.count
+                groups.append(FindingGroup(title: title, comment: "", findings: [f]))
+            }
+        }
+        if !rest.isEmpty { groups.append(FindingGroup(title: uncategorized, comment: "", findings: rest)) }
+        for i in groups.indices { groups[i].comment = defaultComment(for: groups[i].findings) }
+        return groups
+    }
+
+    /// The group's own comment if it has one, otherwise the first comment suggested for one of its findings.
+    static func defaultComment(for findings: [Finding]) -> String {
+        func first(_ key: KeyPath<Finding, String?>) -> String? {
+            findings.lazy.map { ($0[keyPath: key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+        }
+        return first(\.groupComment) ?? first(\.suggestedComment) ?? ""
     }
 }
 

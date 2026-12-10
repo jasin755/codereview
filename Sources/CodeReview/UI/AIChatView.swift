@@ -116,9 +116,11 @@ struct MessageView: View {
                 Text(LocalizedStringKey(message.text)).textSelection(.enabled)
                 if let f = message.findings, !f.isEmpty {
                     Button {
-                        session.bulkFindings = f
+                        session.openBulkReview(message)
                     } label: {
-                        Label("Zobrazit \(f.count) nálezů – hromadné komentování", systemImage: "checklist")
+                        let groups = FindingGroup.make(f).count
+                        Label("Zobrazit \(f.count) \(czPlural(f.count, "nález", "nálezy", "nálezů"))"
+                              + (groups > 1 ? " v \(groups) skupinách" : "") + " – hromadné komentování", systemImage: "checklist")
                     }
                     .buttonStyle(.borderedProminent)
                 }
