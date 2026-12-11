@@ -155,7 +155,7 @@ struct ReviewView: View {
             }
             .help("Odeslat koncepty komentářů na GitHub jako review")
             Button { showAI.toggle() } label: { Image(systemName: "sparkles") }
-                .help("AI asistent (Claude)")
+                .help("AI asistent (\(AIProvider.current.title))")
         }
     }
 }

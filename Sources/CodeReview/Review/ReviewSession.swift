@@ -10,7 +10,7 @@ enum CompareMode: String, CaseIterable, Identifiable {
 
 enum ViewState { case unviewed, viewed, changedSinceViewed }
 
-enum StatusFilter: String, CaseIterable, Identifiable {
+enum StatusFilter: String, CaseIterable, Identifiable, Codable {
     case all = "Vše", unviewed = "Nezobrazené", changed = "Změněné od zobrazení", commented = "S komentáři"
     var id: String { rawValue }
 }
@@ -63,15 +63,16 @@ final class ReviewSession {
     var largeFileThreshold = 1500
 
     // Sidebar filters
-    var filterText = "" { didSet { recomputeVisible() } }
-    var statusFilter: StatusFilter = .all { didSet { recomputeVisible() } }
-    var hideSkipped = false { didSet { recomputeVisible() } }
+    var filterText = "" { didSet { recomputeVisible(); saveFilters() } }
+    var statusFilter: StatusFilter = .all { didSet { recomputeVisible(); saveFilters() } }
+    var hideSkipped = false { didSet { recomputeVisible(); saveFilters() } }
     var signatureFilter: Int? { didSet { recomputeVisible() } }
     /// File extensions to include (or exclude when `extExclude`); empty = all.
-    var extFilter = Set<String>() { didSet { recomputeVisible() } }
-    var extExclude = false { didSet { recomputeVisible() } }
+    var extFilter = Set<String>() { didSet { recomputeVisible(); saveFilters() } }
+    var extExclude = false { didSet { recomputeVisible(); saveFilters() } }
     /// Change types to show; empty = all.
-    var changeFilter = Set<FileStatus>() { didSet { recomputeVisible() } }
+    var changeFilter = Set<FileStatus>() { didSet { recomputeVisible(); saveFilters() } }
+    @ObservationIgnored private var filtersPersisted = true
     /// Snapshot for undoing the last bulk viewed action.
     var lastBulk: (label: String, previous: [String: ViewedEntry?])?
 
@@ -142,7 +143,8 @@ final class ReviewSession {
     // AI
     var aiRunning = false
     var aiStatus = ""
-    private let agent = ClaudeAgent()
+    private let claudeAgent = ClaudeAgent()
+    private let copilotAgent = CopilotAgent()
     private var aiWorkspaceReady = false
 
     private var github: GitHubAPI?
@@ -158,6 +160,24 @@ final class ReviewSession {
         store = ReviewStore(pr: pr)
         state = store.load(pr: pr)
         skipGlobs = state.skipPatterns.map(Glob.init)
+        if let f = state.filters {
+            // Assigned in init, so the didSet observers don't fire.
+            filterText = f.text
+            statusFilter = f.status
+            hideSkipped = f.hideSkipped
+            extFilter = f.extensions
+            extExclude = f.extExclude
+            changeFilter = f.changes
+        }
+    }
+
+    /// Remembers the sidebar filters with the review (the "same changes" filter is a transient selection and isn't kept).
+    private func saveFilters() {
+        guard filtersPersisted else { return }
+        let f = SavedFilters(text: filterText, status: statusFilter, hideSkipped: hideSkipped,
+                             extensions: extFilter, extExclude: extExclude, changes: changeFilter)
+        state.filters = f.isDefault ? nil : f
+        persist()
     }
 
     func persist(immediately: Bool = false) {
@@ -524,7 +544,12 @@ final class ReviewSession {
     /// Jump to a path/line (AI findings, comments).
     func reveal(path: String, line: Int, side: Side) {
         guard let fi = files.firstIndex(where: { $0.path == path }) else { return }
-        if !visible.contains(fi) { clearFilters() }
+        if !visible.contains(fi) {
+            // Only for this jump: the filters the user had are still restored on the next open.
+            filtersPersisted = false
+            clearFilters()
+            filtersPersisted = true
+        }
         if isCollapsed(files[fi]) || isLargeHidden(files[fi]) { userCollapsed.remove(path); userExpanded.insert(path); rebuildRows() }
         guard let start = fileHeaderRow[fi] else { return }
         var r = start + 1
@@ -635,42 +660,95 @@ final class ReviewSession {
 
     var draftCount: Int { state.comments.filter { $0.status == .draft }.count }
 
-    /// Posts all drafts as one (or more, chunked) GitHub review.
-    func submitReview(event: String, body: String) async throws {
-        guard let github else { return }
+    /// Posts all drafts as GitHub review(s). Comments GitHub can't place in its diff (422) go into PR comments
+    /// instead (one per distinct text, listing all its places); those are returned.
+    @discardableResult
+    func submitReview(event: String, body: String) async throws -> [DraftComment] {
+        guard let github else { return [] }
         let drafts = state.comments.filter { $0.status == .draft }
         var inline: [DraftComment] = []
         var outside: [DraftComment] = []
         for c in drafts {
             if isInPRDiff(path: c.path, side: c.side, line: c.line) { inline.append(c) } else { outside.append(c) }
         }
-        let chunks = stride(from: 0, to: max(inline.count, 1), by: 50).map { Array(inline[$0..<min($0 + 50, inline.count)]) }
-        for (n, chunk) in chunks.enumerated() {
-            let isLast = n == chunks.count - 1
-            let input = chunk.map { c -> GitHubAPI.ReviewCommentInput in
-                var start = c.startLine
-                if let s = start, !isInPRDiff(path: c.path, side: c.side, line: s) { start = nil }
-                return .init(path: c.path, line: c.line, side: c.side, startLine: start, body: c.body)
-            }
-            try await github.createReview(pr, commitId: headSha, event: isLast ? event : "COMMENT",
-                                          body: isLast ? body : "", comments: input)
-            for c in chunk {
-                if let i = state.comments.firstIndex(where: { $0.id == c.id }) { state.comments[i].status = .posted }
-            }
-            persist(immediately: true)
+        var rejected: [DraftComment] = []
+        for start in stride(from: 0, to: inline.count, by: 50) {
+            try await postInline(Array(inline[start..<min(start + 50, inline.count)]), rejected: &rejected)
+        }
+        // The summary and the verdict go into one last review, so they are sent once whatever was rejected.
+        if event != "COMMENT" || !body.isEmpty {
+            try await github.createReview(pr, commitId: headSha, event: event, body: body, comments: [])
         }
         for c in outside {
             let quoted = c.lineText.isEmpty ? "" : "\n```\n\(c.lineText)\n```\n"
             let body = "**Řádek \(c.line)** (mimo diff)\(quoted)\n\(c.body)"
-            let id = try await github.createFileComment(pr, commitId: headSha, path: c.path, body: body)
-            if let i = state.comments.firstIndex(where: { $0.id == c.id }) {
-                state.comments[i].status = .posted
-                state.comments[i].githubId = id
+            do {
+                let id = try await github.createFileComment(pr, commitId: headSha, path: c.path, body: body)
+                if let i = state.comments.firstIndex(where: { $0.id == c.id }) {
+                    state.comments[i].status = .posted
+                    state.comments[i].githubId = id
+                }
+                persist(immediately: true)
+            } catch let e as GitHubError where e.status == 422 {
+                rejected.append(c)
+            }
+        }
+        for group in Self.summaryComments(for: rejected) {
+            try await github.createIssueComment(pr, body: group.body)
+            for c in group.comments {
+                if let i = state.comments.firstIndex(where: { $0.id == c.id }) { state.comments[i].status = .posted }
             }
             persist(immediately: true)
         }
         await reloadGitHubComments()
         recomputeVisible()
+        return rejected
+    }
+
+    /// One PR comment per distinct comment text: the text once, then every place it applies to.
+    static func summaryComments(for comments: [DraftComment]) -> [(body: String, comments: [DraftComment])] {
+        var order: [String] = []
+        var groups: [String: [DraftComment]] = [:]
+        for c in comments {
+            let key = c.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(c)
+        }
+        return order.map { key in
+            let members = groups[key]!
+            let places = members.map { c -> String in
+                let range = c.startLine.map { $0 < c.line ? "\($0)-\(c.line)" : "\(c.line)" } ?? "\(c.line)"
+                return "- `\(c.path):\(range)`"
+            }
+            return ("\(key)\n\n\(places.joined(separator: "\n"))", members)
+        }
+    }
+
+    /// Posts the comments as one review. A rejected (422) batch is halved until the offending comments are
+    /// isolated; those are appended to `rejected` (the caller posts them another way).
+    private func postInline(_ comments: [DraftComment], rejected: inout [DraftComment]) async throws {
+        guard let github, !comments.isEmpty else { return }
+        let input = comments.map { c -> GitHubAPI.ReviewCommentInput in
+            var start = c.startLine
+            if let s = start, !isInPRDiff(path: c.path, side: c.side, line: s) { start = nil }
+            return .init(path: c.path, line: c.line, side: c.side, startLine: start, body: c.body)
+        }
+        do {
+            try await github.createReview(pr, commitId: headSha, event: "COMMENT", body: "", comments: input)
+        } catch let e as GitHubError where e.status == 422 {
+            if comments.count == 1 {
+                rejected += comments
+            } else {
+                let mid = comments.count / 2
+                try await postInline(Array(comments[..<mid]), rejected: &rejected)
+                try await postInline(Array(comments[mid...]), rejected: &rejected)
+            }
+            return
+        }
+        for c in comments {
+            if let i = state.comments.firstIndex(where: { $0.id == c.id }) { state.comments[i].status = .posted }
+        }
+        persist(immediately: true)
     }
 
     // MARK: - Interdiff for a comment
@@ -758,9 +836,19 @@ final class ReviewSession {
 
     func askAI(_ text: String) {
         guard !aiRunning else { return }
-        guard let token = Secrets.claudeToken, !token.isEmpty else {
-            state.aiMessages.append(AIMessage(role: .error, text: "Chybí Claude token. Vygeneruj ho v terminálu příkazem `claude setup-token` a vlož ho v Nastavení (⌘,)."))
+        let provider = AIProvider.current
+        guard provider.isConfigured else {
+            state.aiMessages.append(AIMessage(role: .error, text: provider.missingMessage))
             return
+        }
+        // A conversation can only be resumed by the CLI that started it.
+        let owner = state.aiSessionProvider ?? AIProvider.claude.rawValue
+        var resumeId = state.aiSessionId
+        if resumeId != nil, owner != provider.rawValue {
+            resumeId = nil
+            state.aiSessionId = nil
+            state.aiUsageTotal = nil
+            state.aiMessages.append(AIMessage(role: .info, text: "— Nová konverzace (\(provider.title)) —"))
         }
         var prompt = text
         if let sel = selectionForAI {
@@ -774,23 +862,32 @@ final class ReviewSession {
             guard let self else { return }
             do {
                 let (cwd, ctx) = try await prepareAIWorkspace()
-                aiStatus = "Claude přemýšlí…"
+                aiStatus = "\(provider.title) přemýšlí…"
                 var finalText = ""
-                agent.run(prompt: prompt, cwd: cwd, contextDir: ctx, sessionId: state.aiSessionId, token: token) { [weak self] ev in
+                var usageText: String?
+                let handle: (AgentEvent) -> Void = { [weak self] ev in
                     guard let self else { return }
                     switch ev {
                     case .sessionStarted(let sid):
                         self.state.aiSessionId = sid
+                        self.state.aiSessionProvider = provider.rawValue
                     case .toolUse(let t):
                         self.aiStatus = t
                         self.state.aiMessages.append(AIMessage(role: .tool, text: t))
                     case .text(let t):
                         finalText = t
+                    case .usage(let total, let unit):
+                        let spent = max(total - (self.state.aiUsageTotal ?? 0), 0)
+                        self.state.aiUsageTotal = total
+                        usageText = String(format: "%.2f %@", spent, unit)
                     case .done(let result, let sid, let cost):
-                        if let sid { self.state.aiSessionId = sid }
+                        if let sid {
+                            self.state.aiSessionId = sid
+                            self.state.aiSessionProvider = provider.rawValue
+                        }
                         let (clean, findings) = ClaudeAgent.extractFindings(from: result.isEmpty ? finalText : result)
                         var msg = AIMessage(role: .assistant, text: clean, findings: findings.isEmpty ? nil : findings)
-                        if let cost { msg.text += String(format: "\n\n_(%.2f USD)_", cost) }
+                        if let cost = cost ?? usageText { msg.text += "\n\n_(\(provider.title) · \(provider.model) · \(cost))_" }
                         self.state.aiMessages.append(msg)
                         self.aiRunning = false
                         self.aiStatus = ""
@@ -802,6 +899,14 @@ final class ReviewSession {
                         self.aiStatus = ""
                         self.persist()
                     }
+                }
+                switch provider {
+                case .claude:
+                    claudeAgent.run(prompt: prompt, cwd: cwd, contextDir: ctx, sessionId: resumeId,
+                                    token: Secrets.claudeToken ?? "", onEvent: handle)
+                case .copilot:
+                    copilotAgent.run(prompt: prompt, cwd: cwd, contextDir: ctx, sessionId: resumeId,
+                                     token: Secrets.copilotToken, onEvent: handle)
                 }
             } catch {
                 state.aiMessages.append(AIMessage(role: .error, text: error.localizedDescription))
@@ -847,8 +952,9 @@ final class ReviewSession {
     /// Lets Claude sort the findings into groups (short separate call, no tools).
     func regroupBulkReview(_ model: BulkReviewModel) async {
         guard !model.grouping else { return }
-        guard let token = Secrets.claudeToken, !token.isEmpty else {
-            model.groupingError = "Chybí Claude token (Nastavení ⌘,)."
+        let provider = AIProvider.current
+        guard provider.isConfigured else {
+            model.groupingError = provider.missingMessage
             return
         }
         model.grouping = true
@@ -858,7 +964,9 @@ final class ReviewSession {
         let findings = model.findings
         let context = state.aiMessages.first { $0.id == model.messageId }?.text ?? ""
         do {
-            model.apply(try await ClaudeAgent.groupFindings(findings, context: context, token: token), to: findings)
+            let token = provider == .claude ? Secrets.claudeToken : Secrets.copilotToken
+            model.apply(try await ClaudeAgent.groupFindings(findings, context: context, provider: provider, token: token),
+                        to: findings)
             saveBulkReview(model)
         } catch {
             model.groupingError = error.localizedDescription
@@ -866,13 +974,15 @@ final class ReviewSession {
     }
 
     func cancelAI() {
-        agent.cancel()
+        claudeAgent.cancel()
+        copilotAgent.cancel()
         aiRunning = false
         aiStatus = ""
     }
 
     func resetAI() {
         state.aiSessionId = nil
+        state.aiUsageTotal = nil
         state.aiMessages.append(AIMessage(role: .info, text: "— Nová konverzace —"))
         persist()
     }

@@ -114,14 +114,31 @@ struct Snapshot: Codable, Hashable {
     var date: Date
 }
 
+/// Sidebar filters, restored when the PR is opened again.
+struct SavedFilters: Codable, Equatable {
+    var text = ""
+    var status: StatusFilter = .all
+    var hideSkipped = false
+    var extensions = Set<String>()
+    var extExclude = false
+    var changes = Set<FileStatus>()
+
+    var isDefault: Bool { self == SavedFilters() }
+}
+
 struct ReviewState: Codable {
     var pr: PRRef
     var title: String = ""
     var viewed: [String: ViewedEntry] = [:]
     var comments: [DraftComment] = []
     var aiSessionId: String?
+    /// Provider (`AIProvider.rawValue`) that owns `aiSessionId`; nil in states saved before Copilot support (= Claude).
+    var aiSessionProvider: String?
+    /// Cumulative Copilot usage of `aiSessionId`, to show what a single answer cost.
+    var aiUsageTotal: Double?
     var aiMessages: [AIMessage] = []
     var snapshots: [Snapshot] = []
+    var filters: SavedFilters?
     var skipPatterns: [String] = ["**/__Snapshots__/**", "**/*.xcassets/**", "graph.json"]
     var updatedAt = Date()
 }

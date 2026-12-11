@@ -182,8 +182,12 @@ struct SubmitReviewSheet: View {
                     error = nil
                     Task {
                         do {
-                            try await session.submitReview(event: event, body: body_)
-                            dismiss()
+                            let rejected = try await session.submitReview(event: event, body: body_)
+                            if rejected.isEmpty {
+                                dismiss()
+                            } else {
+                                self.error = "Odesláno. \(rejected.count) komentářů GitHub nepřijal jako inline (řádek není v jeho diffu), proto je appka poslala jako komentáře k PR – jeden pro každý druh komentáře, se seznamem míst."
+                            }
                         } catch {
                             self.error = error.localizedDescription
                         }
