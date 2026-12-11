@@ -26,6 +26,10 @@ Nastavení (⌘,):
   Pro SAML SSO ho autorizuješ sám: Settings → Developer settings → Tokens (classic) → *Configure SSO* → *Authorize*.
   Když chybí, použije se `gh auth token`.
 - **Claude token**: `claude setup-token` → vložit. AI běží přes Claude Code CLI (`claude -p`, stream-json, `--resume`).
+- **AI poskytovatel**: *Claude* nebo *GitHub Copilot* (Copilot CLI: `copilot -p --output-format json`, kontext přes `--session-id`).
+  Copilot se přihlašuje přes `copilot login` (nebo volitelný fine-grained PAT s oprávněním *Copilot Requests*), model se volí
+  v Nastavení (`auto` nebo konkrétní ID, např. `claude-sonnet-5.5`, `gpt-6.2-sol`). Konverzaci může dál vést jen ten, kdo ji
+  začal – po přepnutí poskytovatele začne nová.
 
 ## Jak to funguje
 

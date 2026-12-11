@@ -142,7 +142,8 @@ final class ReviewSession {
     // AI
     var aiRunning = false
     var aiStatus = ""
-    private let agent = ClaudeAgent()
+    private let claudeAgent = ClaudeAgent()
+    private let copilotAgent = CopilotAgent()
     private var aiWorkspaceReady = false
 
     private var github: GitHubAPI?
@@ -758,9 +759,19 @@ final class ReviewSession {
 
     func askAI(_ text: String) {
         guard !aiRunning else { return }
-        guard let token = Secrets.claudeToken, !token.isEmpty else {
-            state.aiMessages.append(AIMessage(role: .error, text: "Chybí Claude token. Vygeneruj ho v terminálu příkazem `claude setup-token` a vlož ho v Nastavení (⌘,)."))
+        let provider = AIProvider.current
+        guard provider.isConfigured else {
+            state.aiMessages.append(AIMessage(role: .error, text: provider.missingMessage))
             return
+        }
+        // A conversation can only be resumed by the CLI that started it.
+        let owner = state.aiSessionProvider ?? AIProvider.claude.rawValue
+        var resumeId = state.aiSessionId
+        if resumeId != nil, owner != provider.rawValue {
+            resumeId = nil
+            state.aiSessionId = nil
+            state.aiUsageTotal = nil
+            state.aiMessages.append(AIMessage(role: .info, text: "— Nová konverzace (\(provider.title)) —"))
         }
         var prompt = text
         if let sel = selectionForAI {
@@ -774,23 +785,32 @@ final class ReviewSession {
             guard let self else { return }
             do {
                 let (cwd, ctx) = try await prepareAIWorkspace()
-                aiStatus = "Claude přemýšlí…"
+                aiStatus = "\(provider.title) přemýšlí…"
                 var finalText = ""
-                agent.run(prompt: prompt, cwd: cwd, contextDir: ctx, sessionId: state.aiSessionId, token: token) { [weak self] ev in
+                var usageText: String?
+                let handle: (AgentEvent) -> Void = { [weak self] ev in
                     guard let self else { return }
                     switch ev {
                     case .sessionStarted(let sid):
                         self.state.aiSessionId = sid
+                        self.state.aiSessionProvider = provider.rawValue
                     case .toolUse(let t):
                         self.aiStatus = t
                         self.state.aiMessages.append(AIMessage(role: .tool, text: t))
                     case .text(let t):
                         finalText = t
+                    case .usage(let total, let unit):
+                        let spent = max(total - (self.state.aiUsageTotal ?? 0), 0)
+                        self.state.aiUsageTotal = total
+                        usageText = String(format: "%.2f %@", spent, unit)
                     case .done(let result, let sid, let cost):
-                        if let sid { self.state.aiSessionId = sid }
+                        if let sid {
+                            self.state.aiSessionId = sid
+                            self.state.aiSessionProvider = provider.rawValue
+                        }
                         let (clean, findings) = ClaudeAgent.extractFindings(from: result.isEmpty ? finalText : result)
                         var msg = AIMessage(role: .assistant, text: clean, findings: findings.isEmpty ? nil : findings)
-                        if let cost { msg.text += String(format: "\n\n_(%.2f USD)_", cost) }
+                        if let cost = cost ?? usageText { msg.text += "\n\n_(\(provider.title) · \(provider.model) · \(cost))_" }
                         self.state.aiMessages.append(msg)
                         self.aiRunning = false
                         self.aiStatus = ""
@@ -802,6 +822,14 @@ final class ReviewSession {
                         self.aiStatus = ""
                         self.persist()
                     }
+                }
+                switch provider {
+                case .claude:
+                    claudeAgent.run(prompt: prompt, cwd: cwd, contextDir: ctx, sessionId: resumeId,
+                                    token: Secrets.claudeToken ?? "", onEvent: handle)
+                case .copilot:
+                    copilotAgent.run(prompt: prompt, cwd: cwd, contextDir: ctx, sessionId: resumeId,
+                                     token: Secrets.copilotToken, onEvent: handle)
                 }
             } catch {
                 state.aiMessages.append(AIMessage(role: .error, text: error.localizedDescription))
@@ -847,8 +875,9 @@ final class ReviewSession {
     /// Lets Claude sort the findings into groups (short separate call, no tools).
     func regroupBulkReview(_ model: BulkReviewModel) async {
         guard !model.grouping else { return }
-        guard let token = Secrets.claudeToken, !token.isEmpty else {
-            model.groupingError = "Chybí Claude token (Nastavení ⌘,)."
+        let provider = AIProvider.current
+        guard provider.isConfigured else {
+            model.groupingError = provider.missingMessage
             return
         }
         model.grouping = true
@@ -858,7 +887,9 @@ final class ReviewSession {
         let findings = model.findings
         let context = state.aiMessages.first { $0.id == model.messageId }?.text ?? ""
         do {
-            model.apply(try await ClaudeAgent.groupFindings(findings, context: context, token: token), to: findings)
+            let token = provider == .claude ? Secrets.claudeToken : Secrets.copilotToken
+            model.apply(try await ClaudeAgent.groupFindings(findings, context: context, provider: provider, token: token),
+                        to: findings)
             saveBulkReview(model)
         } catch {
             model.groupingError = error.localizedDescription
@@ -866,13 +897,15 @@ final class ReviewSession {
     }
 
     func cancelAI() {
-        agent.cancel()
+        claudeAgent.cancel()
+        copilotAgent.cancel()
         aiRunning = false
         aiStatus = ""
     }
 
     func resetAI() {
         state.aiSessionId = nil
+        state.aiUsageTotal = nil
         state.aiMessages.append(AIMessage(role: .info, text: "— Nová konverzace —"))
         persist()
     }

@@ -51,6 +51,7 @@ enum Keychain {
 enum Secrets {
     static let githubAccount = "github-token"
     static let claudeAccount = "claude-oauth-token"
+    static let copilotAccount = "copilot-github-token"
 
     /// No secrets at all: under unit tests (hosted inside the app, so they must never touch – and prompt for –
     /// the real Keychain) or when launched with `-CR_NO_KEYCHAIN YES`. Deliberately only the launch argument,
@@ -77,5 +78,12 @@ enum Secrets {
     static var claudeToken: String? {
         if disabled { return nil }
         return Keychain.get(claudeAccount)
+    }
+
+    /// Optional token for the Copilot CLI; without it the CLI uses its own login (`copilot login`).
+    static var copilotToken: String? {
+        if disabled { return nil }
+        guard let t = Keychain.get(copilotAccount), !t.isEmpty else { return nil }
+        return t
     }
 }

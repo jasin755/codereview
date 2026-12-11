@@ -76,7 +76,7 @@ struct StartView: View {
     @State private var input = ""
     @State private var recents = RecentPRs.load()
     @State private var hasGitHub = true
-    @State private var hasClaude = Secrets.claudeToken != nil
+    @State private var hasAI = AIProvider.current.isConfigured
 
     var body: some View {
         VStack(spacing: 22) {
@@ -94,10 +94,10 @@ struct StartView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(PRRef.parse(input) == nil)
             }
-            if !hasGitHub || !hasClaude {
+            if !hasGitHub || !hasAI {
                 VStack(alignment: .leading, spacing: 6) {
                     if !hasGitHub { Label("Chybí GitHub token – nastav ho v Nastavení (⌘,)", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-                    if !hasClaude { Label("Chybí Claude token (`claude setup-token`) – AI asistent nepoběží", systemImage: "sparkles").foregroundStyle(.secondary) }
+                    if !hasAI { Label("\(AIProvider.current == .claude ? "Chybí Claude token (`claude setup-token`)" : "Chybí Copilot CLI") – AI asistent nepoběží", systemImage: "sparkles").foregroundStyle(.secondary) }
                     SettingsLink { Text("Otevřít Nastavení…") }
                 }
             }
@@ -127,7 +127,7 @@ struct StartView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
             hasGitHub = await Secrets.githubToken() != nil
-            hasClaude = Secrets.claudeToken != nil
+            hasAI = AIProvider.current.isConfigured
         }
     }
 

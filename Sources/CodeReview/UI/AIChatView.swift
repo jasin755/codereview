@@ -5,11 +5,16 @@ struct AIChatView: View {
     @State private var input = ""
     @FocusState private var focused: Bool
     @State private var showTools = false
+    // Only to refresh the header when the provider or model changes in Settings.
+    @AppStorage(AIProvider.defaultsKey) private var providerRaw = ""
+    @AppStorage(ClaudeAgent.defaultsModelKey) private var claudeModel = ""
+    @AppStorage(CopilotAgent.defaultsModelKey) private var copilotModel = ""
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("Claude", systemImage: "sparkles").font(.headline)
+                Label(AIProvider.current.title, systemImage: "sparkles").font(.headline)
+                Text(AIProvider.current.model).font(.caption.monospaced()).foregroundStyle(.secondary)
                 Spacer()
                 Toggle("Nástroje", isOn: $showTools).toggleStyle(.checkbox).font(.caption)
                 Button { session.resetAI() } label: { Image(systemName: "square.and.pencil") }
@@ -95,8 +100,8 @@ struct AIChatView: View {
 
     private var intro: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Claude vidí checkout PR, seznam změněných souborů a celý diff. Pamatuje si kontext celé konverzace (i po restartu aplikace).")
-            Text("Tip: označ řádky v diffu a zmáčkni **a** – výběr se přiloží jako kontext. Když Claude najde konkrétní místa, otevře se okno pro hromadné komentování.")
+            Text("\(AIProvider.current.title) vidí checkout PR, seznam změněných souborů a celý diff. Pamatuje si kontext celé konverzace (i po restartu aplikace).")
+            Text("Tip: označ řádky v diffu a zmáčkni **a** – výběr se přiloží jako kontext. Když asistent najde konkrétní místa, otevře se okno pro hromadné komentování.")
         }
         .font(.callout).foregroundStyle(.secondary)
     }

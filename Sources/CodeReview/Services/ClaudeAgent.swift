@@ -1,15 +1,20 @@
 import Foundation
 
+/// Events shared by the CLI agents (Claude Code, GitHub Copilot).
+enum AgentEvent {
+    case sessionStarted(String)
+    case text(String)
+    case toolUse(String)
+    /// Cumulative usage of the session so far (Copilot), in `unit` ("AIC" or "premium req.").
+    case usage(total: Double, unit: String)
+    case done(result: String, sessionId: String?, cost: String?)
+    case failed(String)
+}
+
 /// Runs the Claude Code CLI headless (`claude -p … --output-format stream-json`) with the OAuth token
 /// from `claude setup-token`. Context is kept across questions with `--resume <session-id>`.
 final class ClaudeAgent {
-    enum Event {
-        case sessionStarted(String)
-        case text(String)
-        case toolUse(String)
-        case done(result: String, sessionId: String?, costUSD: Double?)
-        case failed(String)
-    }
+    typealias Event = AgentEvent
 
     static var defaultsModelKey = "claudeModel"
     static var defaultsPathKey = "claudePath"
@@ -148,7 +153,8 @@ final class ClaudeAgent {
             let isError = (j["is_error"] as? Bool) ?? false
             let result = j["result"] as? String ?? ""
             if isError { return .failed(result.isEmpty ? "Chyba: \(j["subtype"] ?? "")" : result) }
-            return .done(result: result, sessionId: j["session_id"] as? String, costUSD: j["total_cost_usd"] as? Double)
+            return .done(result: result, sessionId: j["session_id"] as? String,
+                         cost: (j["total_cost_usd"] as? Double).map { String(format: "%.2f USD", $0) })
         default: break
         }
         return nil
@@ -163,8 +169,8 @@ final class ClaudeAgent {
 
     /// Asks Claude (one turn, no tools) to sort findings into groups by kind of problem, with a shared comment per group.
     /// `context` is the answer the findings came from.
-    static func groupFindings(_ findings: [Finding], context: String, token: String) async throws -> [Grouping] {
-        guard let claude = claudePath() else { throw GitHubError(status: 0, message: "Claude CLI nebylo nalezeno.") }
+    static func groupFindings(_ findings: [Finding], context: String, provider: AIProvider = .claude,
+                              token: String?) async throws -> [Grouping] {
         let items: [[String: Any]] = findings.enumerated().map { i, f in
             ["i": i, "path": f.path, "reason": f.reason, "suggestedComment": f.suggestedComment ?? ""]
         }
@@ -185,6 +191,22 @@ final class ClaudeAgent {
         The reviewer's summary these findings come from (context only):
         \(context.prefix(8000))
         """
+        let result: String
+        switch provider {
+        case .claude:
+            result = try await askClaude(prompt, token: token ?? "")
+        case .copilot:
+            result = try await CopilotAgent.ask(prompt, token: token)
+        }
+        guard let groups = parseGrouping(result, count: findings.count) else {
+            throw GitHubError(status: 0, message: "\(provider.title) nevrátil skupiny ve správném formátu.")
+        }
+        return groups
+    }
+
+    /// One Claude turn without tools; returns the answer.
+    private static func askClaude(_ prompt: String, token: String) async throws -> String {
+        guard let claude = claudePath() else { throw GitHubError(status: 0, message: "Claude CLI nebylo nalezeno.") }
         let r = try await Shell.run(claude, ["-p", prompt, "--output-format", "json", "--max-turns", "1",
                                              "--model", "claude-sonnet-5-5", "--strict-mcp-config",
                                              "--disallowedTools", "Bash", "Read", "Grep", "Glob", "LS", "Edit", "Write",
@@ -196,10 +218,7 @@ final class ClaudeAgent {
         if r.status != 0 || (obj?["is_error"] as? Bool) == true {
             throw GitHubError(status: 0, message: result.isEmpty ? (r.stderr.isEmpty ? "Claude skončil s kódem \(r.status)" : r.stderr) : result)
         }
-        guard let groups = parseGrouping(result, count: findings.count) else {
-            throw GitHubError(status: 0, message: "Claude nevrátil skupiny ve správném formátu.")
-        }
-        return groups
+        return result
     }
 
     /// Parses the grouping reply, tolerating surrounding prose or a code fence. Unknown and repeated indices are dropped;

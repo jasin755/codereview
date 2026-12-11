@@ -120,6 +120,10 @@ struct ReviewState: Codable {
     var viewed: [String: ViewedEntry] = [:]
     var comments: [DraftComment] = []
     var aiSessionId: String?
+    /// Provider (`AIProvider.rawValue`) that owns `aiSessionId`; nil in states saved before Copilot support (= Claude).
+    var aiSessionProvider: String?
+    /// Cumulative Copilot usage of `aiSessionId`, to show what a single answer cost.
+    var aiUsageTotal: Double?
     var aiMessages: [AIMessage] = []
     var snapshots: [Snapshot] = []
     var skipPatterns: [String] = ["**/__Snapshots__/**", "**/*.xcassets/**", "graph.json"]
