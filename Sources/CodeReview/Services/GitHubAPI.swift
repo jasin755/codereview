@@ -176,6 +176,13 @@ final class GitHubAPI {
         return ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["id"] as? Int ?? 0
     }
 
+    /// Plain comment on the PR conversation (not tied to a diff line).
+    @discardableResult
+    func createIssueComment(_ pr: PRRef, body: String) async throws -> Int {
+        let (d, _) = try await request("POST", "/repos/\(pr.slug)/issues/\(pr.number)/comments", body: ["body": body])
+        return ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["id"] as? Int ?? 0
+    }
+
     func reply(_ pr: PRRef, to commentId: Int, body: String) async throws {
         _ = try await request("POST", "/repos/\(pr.slug)/pulls/\(pr.number)/comments/\(commentId)/replies", body: ["body": body])
     }

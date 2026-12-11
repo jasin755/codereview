@@ -114,6 +114,18 @@ struct Snapshot: Codable, Hashable {
     var date: Date
 }
 
+/// Sidebar filters, restored when the PR is opened again.
+struct SavedFilters: Codable, Equatable {
+    var text = ""
+    var status: StatusFilter = .all
+    var hideSkipped = false
+    var extensions = Set<String>()
+    var extExclude = false
+    var changes = Set<FileStatus>()
+
+    var isDefault: Bool { self == SavedFilters() }
+}
+
 struct ReviewState: Codable {
     var pr: PRRef
     var title: String = ""
@@ -126,6 +138,7 @@ struct ReviewState: Codable {
     var aiUsageTotal: Double?
     var aiMessages: [AIMessage] = []
     var snapshots: [Snapshot] = []
+    var filters: SavedFilters?
     var skipPatterns: [String] = ["**/__Snapshots__/**", "**/*.xcassets/**", "graph.json"]
     var updatedAt = Date()
 }
