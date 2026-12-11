@@ -146,6 +146,10 @@ final class ReviewSession {
     private var aiWorkspaceReady = false
 
     private var github: GitHubAPI?
+    /// Paths in GitHub's diff of the PR when GitHub caps it (see `GitHubAPI.diffFileLimit`); nil = no cap,
+    /// every file of the diff takes comments.
+    var githubDiffPaths: Set<String>?
+    @ObservationIgnored private var githubDiffPathsHead = ""
     var repo: GitRepo?
     @ObservationIgnored var worktreeTask: Task<URL, Error>?
     @ObservationIgnored var worktreeHead = ""
@@ -635,15 +639,45 @@ final class ReviewSession {
 
     var draftCount: Int { state.comments.filter { $0.status == .draft }.count }
 
-    /// Posts all drafts as one (or more, chunked) GitHub review.
+    /// Where a draft ends up.
+    enum CommentPlacement {
+        /// Inline comment on a line of the PR diff.
+        case inline
+        /// Comment on the file – the line is outside of the diff hunks.
+        case file
+        /// GitHub's API attaches nothing to the file (it is past the cap of GitHub's diff, or not in the PR):
+        /// the draft is not sent, the user writes it on GitHub by hand.
+        case manual
+    }
+
+    func placement(of c: DraftComment) -> CommentPlacement {
+        guard fullFile(for: c.path) != nil, githubDiffPaths?.contains(c.path) ?? true else { return .manual }
+        return isInPRDiff(path: c.path, side: c.side, line: c.line) ? .inline : .file
+    }
+
+    /// The user wrote a `manual` draft on GitHub by hand: it counts as sent from now on.
+    func markWritten(_ c: DraftComment) {
+        guard let i = state.comments.firstIndex(where: { $0.id == c.id }) else { return }
+        state.comments[i].status = .posted
+        persist(immediately: true)
+        recomputeVisible()
+    }
+
+    /// Loads the paths of GitHub's diff when the PR is big enough for GitHub to cap it.
+    func loadGitHubDiffPaths() async throws {
+        guard let github, githubDiffPathsHead != headSha else { return }
+        let count = max(info?.changedFiles ?? 0, fullFiles.count)
+        githubDiffPaths = count > GitHubAPI.diffFileLimit ? try await github.diffPaths(pr, changedFiles: count) : nil
+        githubDiffPathsHead = headSha
+    }
+
+    /// Posts the drafts GitHub accepts as one (or more, chunked) GitHub review; `manual` ones stay drafts.
     func submitReview(event: String, body: String) async throws {
         guard let github else { return }
+        try await loadGitHubDiffPaths()
         let drafts = state.comments.filter { $0.status == .draft }
-        var inline: [DraftComment] = []
-        var outside: [DraftComment] = []
-        for c in drafts {
-            if isInPRDiff(path: c.path, side: c.side, line: c.line) { inline.append(c) } else { outside.append(c) }
-        }
+        let inline = drafts.filter { placement(of: $0) == .inline }
+        let outside = drafts.filter { placement(of: $0) == .file }
         let chunks = stride(from: 0, to: max(inline.count, 1), by: 50).map { Array(inline[$0..<min($0 + 50, inline.count)]) }
         for (n, chunk) in chunks.enumerated() {
             let isLast = n == chunks.count - 1

@@ -57,6 +57,8 @@ Nastavení (⌘,):
   výskyt, `⇧⌘G` předchozí, `Esc` hledání smaže. `⌘-klik` na symbol otevře definici / použití jako v diffu (panel přes soubor,
   *Zpět na soubor* ho zavře; u definice ve stejném souboru *Ukázat v celém souboru*).
 - **Review** se odesílá jako GitHub review (inline komentáře po dávkách 50). Řádky mimo diff odejdou jako komentáře k souboru.
+  GitHub drží v diffu PR jen prvních 3 000 souborů a komentář k dalším přes API nepřijme. Takové koncepty se neodešlou:
+  okno odeslání je vypíše (soubor, řádky, text) k ručnímu zapsání na GitHubu.
 
 ## Navigace v kódu (⌘-klik)
 

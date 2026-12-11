@@ -146,6 +146,28 @@ final class GitHubAPI {
         return all
     }
 
+    /// GitHub keeps only the first files of a PR's diff; comments on any other path fail with
+    /// 422 "Path could not be resolved".
+    static let diffFileLimit = 3000
+
+    /// Paths of the files in GitHub's (capped) diff of the PR – the only ones a comment can be attached to.
+    func diffPaths(_ pr: PRRef, changedFiles: Int) async throws -> Set<String> {
+        struct File: Decodable { var filename: String }
+        let perPage = 100
+        let pages = max(1, (min(changedFiles, Self.diffFileLimit) + perPage - 1) / perPage)
+        return try await withThrowingTaskGroup(of: [String].self) { group in
+            for page in 1...pages {
+                group.addTask {
+                    let (d, _) = try await self.request("GET", "/repos/\(pr.slug)/pulls/\(pr.number)/files?per_page=\(perPage)&page=\(page)")
+                    return try JSONDecoder().decode([File].self, from: d).map(\.filename)
+                }
+            }
+            var all = Set<String>()
+            for try await names in group { all.formUnion(names) }
+            return all
+        }
+    }
+
     struct ReviewCommentInput {
         var path: String
         var line: Int
