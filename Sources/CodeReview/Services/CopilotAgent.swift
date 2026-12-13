@@ -79,7 +79,10 @@ final class CopilotAgent {
     /// A resumed session already holds the instructions, so only the output format is repeated.
     static func fullPrompt(_ prompt: String, resuming: Bool) -> String {
         let instructions = resuming
-            ? "Reminder: end answers that point at concrete lines with the grouped ```findings JSON block, and never edit files."
+            ? """
+              Reminder: end answers that point at concrete lines with the grouped ```findings JSON block, and never edit files.
+              \(FileTriage.promptFormat)
+              """
             : ClaudeAgent.systemPrompt
         return "\(instructions)\n\n---\n\n\(prompt)"
     }

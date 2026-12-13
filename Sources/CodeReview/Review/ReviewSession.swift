@@ -98,6 +98,11 @@ final class ReviewSession {
     // Sheets
     var commentRequest: CommentDraftRequest?
     var bulkReview: BulkReviewModel?
+    /// Groups of files from an AI answer, to be marked as viewed.
+    var fileTriage: FileTriageModel?
+    /// Per chat message and PR head, so the selection survives a look into the diff.
+    @ObservationIgnored private var fileTriages: [UUID: (head: String, model: FileTriageModel)] = [:]
+    @ObservationIgnored private var changeKinds: [String: ChangeKind] = [:]
     /// Bulk-review state per chat message, so closing the sheet does not lose groups, comments and selection.
     @ObservationIgnored private var bulkReviews: [UUID: BulkReviewModel] = [:]
     var showSubmit = false
@@ -145,7 +150,8 @@ final class ReviewSession {
     var aiStatus = ""
     private let claudeAgent = ClaudeAgent()
     private let copilotAgent = CopilotAgent()
-    private var aiWorkspaceReady = false
+    /// PR head the AI's files.tsv / pr.diff were written for; they are rewritten when the PR gets new commits.
+    private var aiWorkspaceHead: String?
 
     private var github: GitHubAPI?
     var repo: GitRepo?
@@ -466,11 +472,15 @@ final class ReviewSession {
 
     /// Marks every file currently listed (after filters) as viewed / unviewed. Undoable.
     func bulkSetViewed(_ viewed: Bool) {
-        let paths = visible.map { files[$0].path }
+        setViewedUndoable(visible.map { files[$0].path }, viewed)
+    }
+
+    func setViewedUndoable(_ paths: [String], _ viewed: Bool) {
         guard !paths.isEmpty else { return }
         var previous: [String: ViewedEntry?] = [:]
         for p in paths { previous[p] = .some(state.viewed[p]) }
-        lastBulk = ("\(viewed ? "Označeno" : "Odznačeno") \(paths.count) souborů", previous)
+        let n = paths.count
+        lastBulk = ("\(viewed ? "Označeno" : "Odznačeno") \(n) \(czPlural(n, "soubor", "soubory", "souborů"))", previous)
         setViewed(paths, viewed)
     }
 
@@ -808,14 +818,19 @@ final class ReviewSession {
 
     // MARK: - AI
 
-    private func prepareAIWorkspace() async throws -> (cwd: URL, ctx: URL) {
+    func prepareAIWorkspace() async throws -> (cwd: URL, ctx: URL) {
         guard let repo else { throw GitHubError(status: 0, message: "PR není načtený") }
         let ctx = AppPaths.dir("ai", AppPaths.key(pr))
-        if !aiWorkspaceReady {
+        if aiWorkspaceHead != headSha {
+            let head = headSha
             aiStatus = "Připravuji pracovní kopii PR pro Clauda (checkout head)…"
             let wt = try await worktree()
-            var tsv = "status\tadditions\tdeletions\tpath\n"
-            for f in fullFiles { tsv += "\(f.status.letter)\t\(f.additions)\t\(f.deletions)\t\(f.path)\n" }
+            await computeChangeKinds()
+            let ids = FileTriage.ids(for: fullFiles.map(\.path))
+            var tsv = "id\tstatus\tadditions\tdeletions\tkind\tpath\told_path\n"
+            for f in fullFiles {
+                tsv += "\(ids[f.path] ?? "")\t\(f.status.letter)\t\(f.additions)\t\(f.deletions)\t\(changeKind(f).rawValue)\t\(f.path)\t\(f.oldPath == f.newPath ? "" : f.oldPath)\n"
+            }
             try tsv.write(to: ctx.appendingPathComponent("files.tsv"), atomically: true, encoding: .utf8)
             if !fullDiffData.isEmpty { try fullDiffData.write(to: ctx.appendingPathComponent("pr.diff")) }
             let md = """
@@ -828,7 +843,7 @@ final class ReviewSession {
             \(info?.body ?? "")
             """
             try md.write(to: ctx.appendingPathComponent("context.md"), atomically: true, encoding: .utf8)
-            aiWorkspaceReady = true
+            aiWorkspaceHead = head
             return (wt, ctx)
         }
         return (repo.worktreeDir, ctx)
@@ -862,6 +877,14 @@ final class ReviewSession {
             guard let self else { return }
             do {
                 let (cwd, ctx) = try await prepareAIWorkspace()
+                // Pin the versions the assistant works with: the PR can be refreshed while it is thinking.
+                let seen = fullFiles.map { (path: $0.path, version: $0.versionKey, kind: self.changeKind($0)) }
+                var request = prompt
+                if resumeId != nil, state.aiSessionHead != headSha {
+                    request = "(The PR got new commits since your last answer: the head is now \(headSha). files.tsv, pr.diff and the "
+                        + "checkout were updated – read them again instead of relying on what you read before.)\n\n" + prompt
+                }
+                state.aiSessionHead = headSha
                 aiStatus = "\(provider.title) přemýšlí…"
                 var finalText = ""
                 var usageText: String?
@@ -885,14 +908,24 @@ final class ReviewSession {
                             self.state.aiSessionId = sid
                             self.state.aiSessionProvider = provider.rawValue
                         }
-                        let (clean, findings) = ClaudeAgent.extractFindings(from: result.isEmpty ? finalText : result)
-                        var msg = AIMessage(role: .assistant, text: clean, findings: findings.isEmpty ? nil : findings)
+                        let (text, findings) = ClaudeAgent.extractFindings(from: result.isEmpty ? finalText : result)
+                        let triage = FileTriage.extract(from: text)
+                        var msg = AIMessage(role: .assistant, text: triage.clean, findings: findings.isEmpty ? nil : findings)
+                        if let raw = triage.groups {
+                            let (groups, unknown) = FileTriage.resolve(raw, files: seen)
+                            msg.fileGroups = groups.isEmpty ? nil : groups
+                            if unknown > 0 {
+                                msg.text += "\n\n_\(unknown) \(czPlural(unknown, "položka neodpovídá", "položky neodpovídají", "položek neodpovídá")) žádnému souboru PR, vynecháno._"
+                            }
+                        } else if triage.broken {
+                            msg.text += "\n\n_Seznam souborů se nepodařilo přečíst (odpověď byla nejspíš useknutá). Zkus zadání zúžit._"
+                        }
                         if let cost = cost ?? usageText { msg.text += "\n\n_(\(provider.title) · \(provider.model) · \(cost))_" }
                         self.state.aiMessages.append(msg)
                         self.aiRunning = false
                         self.aiStatus = ""
                         self.persist()
-                        self.openBulkReview(msg)
+                        if msg.findings == nil { self.openFileTriage(msg) } else { self.openBulkReview(msg) }
                     case .failed(let e):
                         self.state.aiMessages.append(AIMessage(role: .error, text: e))
                         self.aiRunning = false
@@ -902,10 +935,10 @@ final class ReviewSession {
                 }
                 switch provider {
                 case .claude:
-                    claudeAgent.run(prompt: prompt, cwd: cwd, contextDir: ctx, sessionId: resumeId,
+                    claudeAgent.run(prompt: request, cwd: cwd, contextDir: ctx, sessionId: resumeId,
                                     token: Secrets.claudeToken ?? "", onEvent: handle)
                 case .copilot:
-                    copilotAgent.run(prompt: prompt, cwd: cwd, contextDir: ctx, sessionId: resumeId,
+                    copilotAgent.run(prompt: request, cwd: cwd, contextDir: ctx, sessionId: resumeId,
                                      token: Secrets.copilotToken, onEvent: handle)
                 }
             } catch {
@@ -914,6 +947,42 @@ final class ReviewSession {
                 aiStatus = ""
             }
         }
+    }
+
+    // MARK: - Files picked by AI → mark as viewed
+
+    private func kindKey(_ f: FileDiff) -> String { "\(ignoreWhitespace)|\(f.versionKey)|\(f.path)" }
+
+    func changeKind(_ f: FileDiff) -> ChangeKind {
+        let key = kindKey(f)
+        if let k = changeKinds[key] { return k }
+        let k = f.changeKind(ignoringWhitespace: ignoreWhitespace)
+        changeKinds[key] = k
+        return k
+    }
+
+    /// Classifies all files off the main thread (a huge PR takes a moment).
+    private func computeChangeKinds() async {
+        let files = fullFiles.filter { changeKinds[kindKey($0)] == nil }
+        let ignoring = ignoreWhitespace
+        let kinds = await Task.detached(priority: .userInitiated) { files.map { $0.changeKind(ignoringWhitespace: ignoring) } }.value
+        for (f, k) in zip(files, kinds) { changeKinds["\(ignoring)|\(f.versionKey)|\(f.path)"] = k }
+    }
+
+    func openFileTriage(_ message: AIMessage) {
+        guard let groups = message.fileGroups, !groups.isEmpty else { return }
+        if let known = fileTriages[message.id], known.head == headSha { fileTriage = known.model; return }
+        let model = FileTriageModel(groups: groups) { ref in
+            fullFile(for: ref.path).map { TriageItem(file: $0, kind: changeKind($0), version: ref.version) }
+        }
+        fileTriages[message.id] = (headSha, model)
+        fileTriage = model
+    }
+
+    /// Selected files that are not viewed yet; `only` limits it to one group.
+    func triagePending(_ model: FileTriageModel, only: UUID? = nil) -> [String] {
+        model.groups.filter { only == nil || $0.id == only }.flatMap { model.selectedPaths(in: $0) }
+            .filter { p in fullFile(for: p).map { viewState($0) != .viewed } ?? false }
     }
 
     // MARK: - Bulk review of AI findings

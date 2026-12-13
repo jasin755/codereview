@@ -30,7 +30,7 @@ final class ClaudeAgent {
     static let systemPrompt = """
     You are a senior code reviewer embedded in a macOS code-review app. The user is reviewing a very large GitHub pull request.
     The current working directory is a checkout of the PR head. The directory given via --add-dir contains:
-      - files.tsv  : every file changed by the PR (status, additions, deletions, path)
+      - files.tsv  : every file changed by the PR (id, status, additions, deletions, kind, path, old_path)
       - pr.diff    : the complete unified diff of the PR (merge-base → head)
       - context.md : PR title/description and the merge-base / head SHAs
     Use `git diff <merge-base> HEAD -- <path>` to see the change of a single file. Restrict your search to files changed by the PR
@@ -49,6 +49,8 @@ final class ClaudeAgent {
     language. Always use this grouped format, even if earlier answers in this conversation used a different one.
     `line`/`endLine` are 1-based line numbers in the PR head version of the file (side RIGHT). Use side LEFT only for code that
     was deleted by the PR (then the numbers refer to the merge-base version). Include every occurrence you found.
+
+    \(FileTriage.promptFormat)
     Never edit files.
     """
 

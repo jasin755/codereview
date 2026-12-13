@@ -107,6 +107,8 @@ struct AIMessage: Codable, Identifiable, Hashable {
     var text: String
     var date = Date()
     var findings: [Finding]?
+    /// Groups of whole files offered for marking as viewed.
+    var fileGroups: [TriageGroup]?
 }
 
 struct Snapshot: Codable, Hashable {
@@ -134,6 +136,8 @@ struct ReviewState: Codable {
     var aiSessionId: String?
     /// Provider (`AIProvider.rawValue`) that owns `aiSessionId`; nil in states saved before Copilot support (= Claude).
     var aiSessionProvider: String?
+    /// PR head the assistant saw last in `aiSessionId`; after new commits it is told to look again.
+    var aiSessionHead: String?
     /// Cumulative Copilot usage of `aiSessionId`, to show what a single answer cost.
     var aiUsageTotal: Double?
     var aiMessages: [AIMessage] = []

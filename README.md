@@ -50,6 +50,11 @@ Nastavení (⌘,):
   jen k vybrané skupině (⇧⌘⏎) i ke všem najednou (⌘⏎); okno zůstane otevřené a přejde na další skupinu. Úryvky kódu jdou
   posouvat do strany a označovat. Když Claude skupiny
   nevrátí (starší odpovědi), roztřídí se nálezy samostatným krátkým dotazem. Rozpracovaný stav se ukládá ke zprávě v chatu.
+- **Soubory k označení jako viewed (AI)**: na zadání typu „najdi soubory, kde se nezměnilo nic důležitého“ vrátí asistent blok
+  `files` – skupiny celých souborů s důvodem. Okno je ukáže po skupinách s náhledem diffu; označí je až uživatel (`⇧⌘⏎`
+  skupinu, `⌘⏎` vše) a jde to vrátit. Druh změny (jen přejmenování / bílé znaky / komentáře / importy) počítá aplikace přímo
+  z diffu, ne AI. Soubory s víc než 40 změněnými řádky kódu a soubory změněné od odpovědi nejsou předvybrané.
+  Soubory se předávají krátkými ID z `files.tsv` (stálá i po nových commitech), celé druhy jako `kind:imports`.
 - **Výběr textu v diffu**: tažením přes řádky, dvojklik vybere slovo, trojklik řádek, ⇧-klik výběr rozšíří, `⌘C` kopíruje
   (bez vybraného textu zkopíruje vybrané řádky). Pravým tlačítkem jde výběr nebo symbol pod myší rovnou *vložit do chatu
   s Claudem*. Řádky pod výběrem se zároveň vyberou, takže `c` / `a` fungují na stejném rozsahu.

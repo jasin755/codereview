@@ -102,6 +102,7 @@ struct AIChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("\(AIProvider.current.title) vidí checkout PR, seznam změněných souborů a celý diff. Pamatuje si kontext celé konverzace (i po restartu aplikace).")
             Text("Tip: označ řádky v diffu a zmáčkni **a** – výběr se přiloží jako kontext. Když asistent najde konkrétní místa, otevře se okno pro hromadné komentování.")
+            Text("Zkus třeba „Najdi soubory, kde se nezměnilo nic důležitého“ – nabídne je po skupinách k označení jako viewed.")
         }
         .font(.callout).foregroundStyle(.secondary)
     }
@@ -136,6 +137,14 @@ struct MessageView: View {
                         let groups = FindingGroup.make(f).count
                         Label("Zobrazit \(f.count) \(czPlural(f.count, "nález", "nálezy", "nálezů"))"
                               + (groups > 1 ? " v \(groups) skupinách" : "") + " – hromadné komentování", systemImage: "checklist")
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                if let g = message.fileGroups, !g.isEmpty {
+                    let n = g.reduce(0) { $0 + $1.files.count }
+                    Button { session.openFileTriage(message) } label: {
+                        Label("Projít \(n) \(czPlural(n, "soubor", "soubory", "souborů"))"
+                              + (g.count > 1 ? " v \(g.count) skupinách" : "") + " – označit jako viewed", systemImage: "eye")
                     }
                     .buttonStyle(.borderedProminent)
                 }

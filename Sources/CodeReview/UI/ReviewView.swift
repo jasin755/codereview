@@ -59,6 +59,9 @@ struct ReviewView: View {
         .sheet(item: $session.bulkReview) { model in
             BulkReviewSheet(session: session, model: model)
         }
+        .sheet(item: $session.fileTriage) { model in
+            FileTriageSheet(session: session, model: model)
+        }
         .sheet(item: $session.fullFileRequest) { req in
             FullFileSheet(session: session, request: req)
         }
