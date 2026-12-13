@@ -54,6 +54,8 @@ Nastavení (⌘,):
   `files` – skupiny celých souborů s důvodem. Okno je ukáže po skupinách s náhledem diffu; označí je až uživatel (`⇧⌘⏎`
   skupinu, `⌘⏎` vše) a jde to vrátit. Druh změny (jen přejmenování / bílé znaky / komentáře / importy) počítá aplikace přímo
   z diffu, ne AI. Soubory s víc než 40 změněnými řádky kódu a soubory změněné od odpovědi nejsou předvybrané.
+  Stejně jde projít i odpověď s nálezy (tlačítko v chatu i v okně nálezů), u každého nálezu je navíc přepínač *Viewed*.
+  Instrukce si Claude Code ukládá na začátku konverzace; když se s novou verzí aplikace změní, pošlou se s dalším dotazem.
   Soubory se předávají krátkými ID z `files.tsv` (stálá i po nových commitech), celé druhy jako `kind:imports`.
 - **Výběr textu v diffu**: tažením přes řádky, dvojklik vybere slovo, trojklik řádek, ⇧-klik výběr rozšíří, `⌘C` kopíruje
   (bez vybraného textu zkopíruje vybrané řádky). Pravým tlačítkem jde výběr nebo symbol pod myší rovnou *vložit do chatu

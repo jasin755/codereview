@@ -97,6 +97,38 @@ final class FileTriageTests: XCTestCase {
         s.persist(immediately: true)
     }
 
+    func testFindingsCanBeMarkedAsFiles() {
+        func f(_ path: String, _ line: Int, _ category: String) -> Finding {
+            Finding(path: path, line: line, endLine: nil, side: .right, reason: "", suggestedComment: nil, category: category, groupComment: "proč")
+        }
+        let s = ReviewSession(pr: PRRef(owner: "test", repo: "triage", number: 2))
+        s.fullFiles = [file("a.swift", ["+b"]), file("b.swift", ["+b"])]
+        var msg = AIMessage(role: .assistant, text: "", findings: [f("a.swift", 1, "Přesun"), f("a.swift", 9, "Jiné"), f("b.swift", 2, "Jiné"), f("gone.swift", 1, "Jiné")])
+        s.openFileTriage(msg)
+        XCTAssertEqual(s.fileTriage?.groups.map(\.title), ["Přesun", "Jiné"])
+        XCTAssertEqual(s.fileTriage?.groups.map { $0.items.map(\.path) }, [["a.swift"], ["b.swift"]])   // each file once
+        XCTAssertEqual(s.fileTriage?.groups[0].reason, "proč")
+        XCTAssertEqual(s.fileTriage?.selected, ["a.swift", "b.swift"])
+        // commits newer than the answer: nothing is preselected
+        msg.id = UUID(); msg.date = Date(timeIntervalSinceNow: -60)
+        s.state.snapshots = [Snapshot(headSha: "x", date: Date())]
+        s.openFileTriage(msg)
+        XCTAssertEqual(s.fileTriage?.selected, [])
+    }
+
+    func testOldConversationsGetNewInstructions() {
+        func q(_ resuming: Bool, _ instructions: String?, _ known: String?) -> String {
+            ClaudeAgent.question("Otázka", resuming: resuming, knownInstructions: instructions, knownHead: known, head: "new")
+        }
+        let current = ClaudeAgent.instructionsVersion
+        XCTAssertEqual(q(false, nil, nil), "Otázka")                       // new conversation: --append-system-prompt does it
+        XCTAssertEqual(q(true, current, "new"), "Otázka")
+        let old = q(true, nil, nil)                                        // started by an older version of the app
+        XCTAssertTrue(old.contains("```files")); XCTAssertTrue(old.hasSuffix("Otázka")); XCTAssertFalse(old.contains("new commits"))
+        let pushed = q(true, current, "old")
+        XCTAssertTrue(pushed.contains("new commits")); XCTAssertFalse(pushed.contains("```files"))
+    }
+
     func testOldMessagesStillDecode() throws {
         let json = #"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","role":"assistant","text":"x","date":0}"#
         XCTAssertNil(try JSONDecoder().decode(AIMessage.self, from: Data(json.utf8)).fileGroups)

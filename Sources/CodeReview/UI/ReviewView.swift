@@ -56,7 +56,7 @@ struct ReviewView: View {
         .sheet(item: $session.commentRequest) { req in
             CommentEditorSheet(session: session, request: req)
         }
-        .sheet(item: $session.bulkReview) { model in
+        .sheet(item: $session.bulkReview, onDismiss: session.openPendingTriage) { model in
             BulkReviewSheet(session: session, model: model)
         }
         .sheet(item: $session.fileTriage) { model in

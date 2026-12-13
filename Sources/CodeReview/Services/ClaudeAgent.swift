@@ -36,6 +36,9 @@ final class ClaudeAgent {
     Use `git diff <merge-base> HEAD -- <path>` to see the change of a single file. Restrict your search to files changed by the PR
     unless the user asks otherwise. Answer concisely, in the language the user writes in.
 
+    The app understands two kinds of results. Decide by what the user wants to do with them, not by the format of your earlier
+    answers: `findings` are lines to write review comments on, `files` are whole files to go through or mark as viewed.
+
     Whenever the user asks you to find places/occurrences/similar problems (or whenever your answer points at concrete lines),
     end your answer with a fenced code block whose info string is `findings`, containing a JSON array of groups:
     ```findings
@@ -46,13 +49,38 @@ final class ClaudeAgent {
     into different groups (a group may hold a single finding). The app shows the groups to the user, who posts each group's
     `comment` verbatim on all of its findings – so write it to make sense at every place of the group, without naming a
     specific file or line. `category` is a short label (2–4 words). Write `category`, `comment` and `reason` in the user's
-    language. Always use this grouped format, even if earlier answers in this conversation used a different one.
+    language. Findings are always grouped like this, even if earlier findings in this conversation were not.
     `line`/`endLine` are 1-based line numbers in the PR head version of the file (side RIGHT). Use side LEFT only for code that
     was deleted by the PR (then the numbers refer to the merge-base version). Include every occurrence you found.
 
     \(FileTriage.promptFormat)
     Never edit files.
     """
+
+    static let instructionsVersion = FileTriage.stableHash(systemPrompt)
+
+    /// The question as it is sent. Claude Code records the system prompt on a conversation's first request and keeps sending
+    /// that copy after `--resume`, whatever a later launch passes; so a conversation started by an older version of the app has
+    /// to get changed instructions as part of a question.
+    static func question(_ text: String, resuming: Bool, knownInstructions: String?, knownHead: String?, head: String) -> String {
+        guard resuming else { return text }
+        var notes: [String] = []
+        if knownInstructions != instructionsVersion {
+            notes.append("""
+            (The app was updated. These instructions replace the ones from the start of this conversation; files.tsv has new \
+            columns, read it again.)
+            \(systemPrompt)
+            (End of the updated instructions. The user's question follows.)
+            """)
+        }
+        if let knownHead, knownHead != head {
+            notes.append("""
+            (The PR got new commits since your last answer: the head is now \(head). files.tsv, pr.diff and the checkout were \
+            updated – read them again instead of relying on what you read before.)
+            """)
+        }
+        return (notes + [text]).joined(separator: "\n\n")
+    }
 
     func run(prompt: String, cwd: URL, contextDir: URL, sessionId: String?, token: String,
              onEvent: @escaping (Event) -> Void) {

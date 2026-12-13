@@ -7,8 +7,9 @@ struct FileTriageSheet: View {
     @Bindable var model: FileTriageModel
     @Environment(\.dismiss) private var dismiss
     @FocusState private var listFocused: Bool
-    /// Size of the review window behind the sheet, read once.
-    @State private var hostSize = NSApp.mainWindow?.frame.size ?? CGSize(width: 1300, height: 900)
+    /// Size of the review window behind the sheet, read once. Right after another sheet closed there may be no main window.
+    @State private var hostSize = (NSApp.mainWindow ?? NSApp.windows.filter(\.isVisible).max { $0.frame.width < $1.frame.width })?
+        .frame.size ?? CGSize(width: 1300, height: 900)
 
     var body: some View {
         VStack(spacing: 0) {

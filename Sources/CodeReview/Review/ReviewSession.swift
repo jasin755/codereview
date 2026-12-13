@@ -101,7 +101,9 @@ final class ReviewSession {
     /// Groups of files from an AI answer, to be marked as viewed.
     var fileTriage: FileTriageModel?
     /// Per chat message and PR head, so the selection survives a look into the diff.
-    @ObservationIgnored private var fileTriages: [UUID: (head: String, model: FileTriageModel)] = [:]
+    @ObservationIgnored private var fileTriages: [UUID: (head: String, files: [[TriageFile]], model: FileTriageModel)] = [:]
+    /// Message whose files are shown once the findings sheet is closed (two sheets can't be open at once).
+    @ObservationIgnored private var pendingTriage: UUID?
     @ObservationIgnored private var changeKinds: [String: ChangeKind] = [:]
     /// Bulk-review state per chat message, so closing the sheet does not lose groups, comments and selection.
     @ObservationIgnored private var bulkReviews: [UUID: BulkReviewModel] = [:]
@@ -879,12 +881,9 @@ final class ReviewSession {
                 let (cwd, ctx) = try await prepareAIWorkspace()
                 // Pin the versions the assistant works with: the PR can be refreshed while it is thinking.
                 let seen = fullFiles.map { (path: $0.path, version: $0.versionKey, kind: self.changeKind($0)) }
-                var request = prompt
-                if resumeId != nil, state.aiSessionHead != headSha {
-                    request = "(The PR got new commits since your last answer: the head is now \(headSha). files.tsv, pr.diff and the "
-                        + "checkout were updated – read them again instead of relying on what you read before.)\n\n" + prompt
-                }
-                state.aiSessionHead = headSha
+                let head = headSha
+                let request = ClaudeAgent.question(prompt, resuming: resumeId != nil, knownInstructions: state.aiSessionInstructions,
+                                                   knownHead: state.aiSessionHead, head: head)
                 aiStatus = "\(provider.title) přemýšlí…"
                 var finalText = ""
                 var usageText: String?
@@ -908,6 +907,9 @@ final class ReviewSession {
                             self.state.aiSessionId = sid
                             self.state.aiSessionProvider = provider.rawValue
                         }
+                        // Only an answered question counts; after a failure the notes are sent again.
+                        self.state.aiSessionInstructions = ClaudeAgent.instructionsVersion
+                        self.state.aiSessionHead = head
                         let (text, findings) = ClaudeAgent.extractFindings(from: result.isEmpty ? finalText : result)
                         let triage = FileTriage.extract(from: text)
                         var msg = AIMessage(role: .assistant, text: triage.clean, findings: findings.isEmpty ? nil : findings)
@@ -970,13 +972,32 @@ final class ReviewSession {
     }
 
     func openFileTriage(_ message: AIMessage) {
-        guard let groups = message.fileGroups, !groups.isEmpty else { return }
-        if let known = fileTriages[message.id], known.head == headSha { fileTriage = known.model; return }
+        let groups = message.fileGroups ?? FileTriage.groups(from: FindingGroup.make(message.findings ?? [])) { path in
+            // Findings don't say which version they are about: commits that came later make all their files suspicious.
+            let outdated = state.snapshots.last.map { $0.date > message.date } ?? false
+            return outdated ? "" : fullFile(for: path)?.versionKey ?? ""
+        }
+        guard !groups.isEmpty else { return }
+        let files = groups.map(\.files)
+        if let known = fileTriages[message.id], known.head == headSha, known.files == files { fileTriage = known.model; return }
         let model = FileTriageModel(groups: groups) { ref in
             fullFile(for: ref.path).map { TriageItem(file: $0, kind: changeKind($0), version: ref.version) }
         }
-        fileTriages[message.id] = (headSha, model)
+        fileTriages[message.id] = (headSha, files, model)
         fileTriage = model
+    }
+
+    /// Closes the findings sheet and opens the same files for marking as viewed.
+    func switchToTriage(_ model: BulkReviewModel) {
+        saveBulkReview(model)
+        pendingTriage = model.messageId
+        bulkReview = nil
+    }
+
+    func openPendingTriage() {
+        guard let id = pendingTriage else { return }
+        pendingTriage = nil
+        if let m = state.aiMessages.first(where: { $0.id == id }) { openFileTriage(m) }
     }
 
     /// Selected files that are not viewed yet; `only` limits it to one group.

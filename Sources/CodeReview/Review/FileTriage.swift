@@ -111,7 +111,7 @@ enum FileTriage {
     /// Part of the system prompt (also repeated to Copilot, whose resumed sessions may not know the format yet).
     static let promptFormat = """
     Whenever the user asks for changed files as a whole (e.g. files where nothing important changed, files that can be marked
-    as viewed, files that belong to some topic), end your answer with a fenced code block whose info string is `files`:
+    as viewed, files that belong to some topic), do NOT use `findings` – it would post a comment on every file. End your answer with a fenced code block whose info string is `files`:
     ```files
     [{"title": "Only imports changed", "reason": "one sentence why these files belong together", "files": ["kind:imports", "f3k9a1z"]}]
     ```
@@ -128,14 +128,28 @@ enum FileTriage {
     `title` and `reason` are in the user's language. Put each file into one group only.
     """
 
+    /// Files of an answer that came as findings, so they can be marked as viewed too. A file stays in its first group.
+    static func groups(from findings: [FindingGroup], version: (String) -> String) -> [TriageGroup] {
+        var taken = Set<String>()
+        return findings.compactMap { g in
+            let paths = g.findings.map(\.path).filter { taken.insert($0).inserted }
+            return paths.isEmpty ? nil : TriageGroup(title: g.title, reason: g.comment, files: paths.map { TriageFile(path: $0, version: version($0)) })
+        }
+    }
+
+    /// FNV-1a, the same in every launch (unlike `hashValue`).
+    static func stableHash(_ s: String) -> String {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        for b in s.utf8 { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
+        return String(h, radix: 36)
+    }
+
     /// Short ids that stay the same when the PR changes (a row number would silently point to another file).
     static func ids(for paths: [String]) -> [String: String] {
         var out: [String: String] = [:]
         var used = Set<String>()
         for p in paths where out[p] == nil {
-            var h: UInt64 = 0xcbf2_9ce4_8422_2325
-            for b in p.utf8 { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
-            let digits = String(h, radix: 36)
+            let digits = stableHash(p)
             var n = 6
             var id = "f" + digits.suffix(n)
             while used.contains(id), n < digits.count { n += 1; id = "f" + digits.suffix(n) }

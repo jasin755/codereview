@@ -140,6 +140,12 @@ struct MessageView: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+                if message.fileGroups == nil, let f = message.findings, !f.isEmpty {
+                    let n = Set(f.map(\.path)).count
+                    Button { session.openFileTriage(message) } label: {
+                        Label("Projít \(n) \(czPlural(n, "soubor", "soubory", "souborů")) – označit jako viewed", systemImage: "eye")
+                    }
+                }
                 if let g = message.fileGroups, !g.isEmpty {
                     let n = g.reduce(0) { $0 + $1.files.count }
                     Button { session.openFileTriage(message) } label: {

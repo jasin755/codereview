@@ -49,6 +49,11 @@ struct BulkReviewSheet: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if model.messageId != nil {
+                    Button { session.switchToTriage(model) } label: { Label("Projít soubory a označit viewed", systemImage: "eye") }
+                        .help("Místo komentářů ukáže soubory z těchto skupin s diffem a nabídne je k označení jako viewed.")
+                        .disabled(model.grouping)
+                }
                 if model.grouping {
                     ProgressView().controlSize(.small)
                     Text("Claude třídí nálezy do skupin…").font(.callout).foregroundStyle(.secondary)
@@ -198,6 +203,11 @@ struct BulkReviewSheet: View {
                 if !ex.inDiff { badge("mimo diff", .orange) }
                 if model.applied.contains(f.id) { badge("komentář přidán", .green) }
                 Spacer()
+                if let file = session.fullFile(for: f.path) {
+                    Toggle("Viewed", isOn: Binding(get: { session.viewState(file) == .viewed }, set: { session.setViewed([f.path], $0) }))
+                        .toggleStyle(.checkbox)
+                        .help("Označí celý soubor jako viewed (komentář se tím nepřidá)")
+                }
                 Menu("Přesunout") {
                     ForEach(model.groups.filter { $0.id != group.id }) { g in
                         Button(g.title) { model.move(f.id, to: g.id) }
