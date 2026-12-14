@@ -62,6 +62,19 @@ struct GitHubError: LocalizedError {
     var message: String
     /// Self-service SAML SSO authorization link for the token (classic PATs need no admin approval).
     var ssoURL: URL? = nil
+    /// Seconds GitHub asked to wait before the next request.
+    var retryAfter: TimeInterval? = nil
+    /// The request count for this hour is used up (`x-ratelimit-remaining: 0`).
+    var quotaUsedUp = false
+
+    /// Too many requests (the primary or the secondary limit). GitHub reports some of it as 422 "submitted too quickly".
+    var isRateLimit: Bool {
+        let m = message.lowercased()
+        if status == 422 { return m.contains("too quickly") || m.contains("spam") }
+        return status == 429 || (status == 403 && (retryAfter != nil || quotaUsedUp || m.contains("rate limit")))
+    }
+    /// GitHub can't place the comment in its diff.
+    var isPlacementError: Bool { status == 422 && !isRateLimit }
     var errorDescription: String? { "GitHub API \(status): \(message)" }
 }
 
@@ -102,7 +115,13 @@ final class GitHubAPI {
                 ssoURL = URL(string: String(sso[r.upperBound...]).trimmingCharacters(in: .whitespaces))
                 msg = "Token není autorizovaný pro SAML SSO organizace \(pr_org(url.path)). U classic tokenu to zvládneš sám: klikni na „Autorizovat token pro SSO“, přihlas se přes SSO a dej Authorize. Pak „Zkusit znovu“."
             }
-            throw GitHubError(status: http.statusCode, message: msg, ssoURL: ssoURL)
+            var error = GitHubError(status: http.statusCode, message: msg, ssoURL: ssoURL)
+            error.quotaUsedUp = http.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0"
+            if let s = http.value(forHTTPHeaderField: "retry-after").flatMap(TimeInterval.init) { error.retryAfter = s }
+            else if error.quotaUsedUp, let reset = http.value(forHTTPHeaderField: "x-ratelimit-reset").flatMap(TimeInterval.init) {
+                error.retryAfter = max(0, reset - Date().timeIntervalSince1970)
+            }
+            throw error
         }
         return (data, http)
     }
@@ -141,6 +160,31 @@ final class GitHubAPI {
         while let url = next {
             let (d, resp) = try await request("GET", url)
             all += try JSONDecoder().decode([GHReviewComment].self, from: d)
+            next = Self.nextLink(resp.value(forHTTPHeaderField: "Link"))
+        }
+        return all
+    }
+
+    func issueCommentBodies(_ pr: PRRef) async throws -> [String] {
+        struct C: Decodable { var body: String? }
+        var all: [String] = []
+        var next: String? = "/repos/\(pr.slug)/issues/\(pr.number)/comments?per_page=100"
+        while let url = next {
+            let (d, resp) = try await request("GET", url)
+            all += try JSONDecoder().decode([C].self, from: d).compactMap(\.body)
+            next = Self.nextLink(resp.value(forHTTPHeaderField: "Link"))
+        }
+        return all
+    }
+
+    /// Paths of the PR as GitHub lists them – at most 3000.
+    func changedPaths(_ pr: PRRef) async throws -> Set<String> {
+        struct F: Decodable { var filename: String }
+        var all = Set<String>()
+        var next: String? = "/repos/\(pr.slug)/pulls/\(pr.number)/files?per_page=100"
+        while let url = next {
+            let (d, resp) = try await request("GET", url)
+            all.formUnion(try JSONDecoder().decode([F].self, from: d).map(\.filename))
             next = Self.nextLink(resp.value(forHTTPHeaderField: "Link"))
         }
         return all

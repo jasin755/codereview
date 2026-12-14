@@ -83,7 +83,11 @@ struct ReviewView: View {
             .toolbar { ToolbarItem { Button("Zavřít") { showDescription = false } } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusAI)) { _ in showAI = true }
-        .onDisappear { session.persist(immediately: true) }
+        .onDisappear {
+            // The PR can be opened again with a state of its own, so nothing may go on changing this one.
+            session.stopSending()
+            session.persist(immediately: true)
+        }
     }
 
     private var subtitle: String {
@@ -148,12 +152,14 @@ struct ReviewView: View {
         ToolbarItemGroup {
             Button { session.refresh() } label: { Image(systemName: "arrow.clockwise") }
                 .help("Stáhnout nové commity a komentáře")
+                .disabled(session.isSending)
             Button { showDescription = true } label: { Image(systemName: "doc.plaintext") }
                 .help("Popis PR")
             Button {
                 session.showSubmit = true
             } label: {
-                Label("Odeslat review (\(session.draftCount))", systemImage: "paperplane.fill")
+                Label(session.sendProgress.map { "Odesílám \($0.done)/\($0.total)" } ?? "Odeslat review (\(session.draftCount))",
+                      systemImage: session.isSending ? "hourglass" : "paperplane.fill")
                     .labelStyle(.titleAndIcon)
             }
             .help("Odeslat koncepty komentářů na GitHub jako review")

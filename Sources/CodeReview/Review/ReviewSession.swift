@@ -108,6 +108,12 @@ final class ReviewSession {
     /// Bulk-review state per chat message, so closing the sheet does not lose groups, comments and selection.
     @ObservationIgnored private var bulkReviews: [UUID: BulkReviewModel] = [:]
     var showSubmit = false
+    var sendProgress: ReviewSender.Progress?
+    var sendResult: ReviewSender.Outcome?
+    var sendError: String?
+    /// GitHub gave up on line comments; offer to send the rest to the PR conversation.
+    private(set) var linesUnanswered = false
+    private var sendTask: Task<Void, Never>?
     var interdiffComment: DraftComment?
     var selectionForAI: String?
     /// Whole-file modal.
@@ -670,98 +676,54 @@ final class ReviewSession {
         return f.hunks[loc.hunk].lines[loc.line].text
     }
 
+    // MARK: - Sending the review
+
     var draftCount: Int { state.comments.filter { $0.status == .draft }.count }
 
-    /// Posts all drafts as GitHub review(s). Comments GitHub can't place in its diff (422) go into PR comments
-    /// instead (one per distinct text, listing all its places); those are returned.
-    @discardableResult
-    func submitReview(event: String, body: String) async throws -> [DraftComment] {
-        guard let github else { return [] }
-        let drafts = state.comments.filter { $0.status == .draft }
-        var inline: [DraftComment] = []
-        var outside: [DraftComment] = []
-        for c in drafts {
-            if isInPRDiff(path: c.path, side: c.side, line: c.line) { inline.append(c) } else { outside.append(c) }
-        }
-        var rejected: [DraftComment] = []
-        for start in stride(from: 0, to: inline.count, by: 50) {
-            try await postInline(Array(inline[start..<min(start + 50, inline.count)]), rejected: &rejected)
-        }
-        // The summary and the verdict go into one last review, so they are sent once whatever was rejected.
-        if event != "COMMENT" || !body.isEmpty {
-            try await github.createReview(pr, commitId: headSha, event: event, body: body, comments: [])
-        }
-        for c in outside {
-            let quoted = c.lineText.isEmpty ? "" : "\n```\n\(c.lineText)\n```\n"
-            let body = "**Řádek \(c.line)** (mimo diff)\(quoted)\n\(c.body)"
+    /// GitHub lists (and lets comment on) at most this many files of a PR.
+    static let githubFileLimit = 3000
+
+    var isSending: Bool { sendTask != nil }
+
+    /// Sends all drafts in the background: it can take minutes when GitHub asks to slow down. Progress is in `sendProgress`,
+    /// the result in `sendResult` / `sendError`; what was sent stays sent when it is stopped.
+    func startSending(event: String, body: String, conversationOnly: Bool = false) {
+        guard let github, sendTask == nil else { return }
+        sendError = nil; sendResult = nil; linesUnanswered = false
+        state.reviewBody = body; state.reviewEvent = event
+        persist()
+        let sender = ReviewSender(
+            github: github, pr: pr, head: headSha, oversized: max(info?.changedFiles ?? 0, fullFiles.count) >= Self.githubFileLimit,
+            isInDiff: { [unowned self] in isInPRDiff(path: $0.path, side: $0.side, line: $0.line) },
+            isStartInDiff: { [unowned self] c in c.startLine.map { isInPRDiff(path: c.path, side: c.side, line: $0) } ?? false },
+            draft: { [unowned self] id in state.comments.first { $0.id == id } },
+            update: { [unowned self] id, change in
+                guard let i = state.comments.firstIndex(where: { $0.id == id }) else { return }
+                change(&state.comments[i])
+                persist()
+            },
+            report: { [unowned self] in sendProgress = $0 })
+        let ids = state.comments.filter { $0.status == .draft }.map(\.id)
+        sendTask = Task {
             do {
-                let id = try await github.createFileComment(pr, commitId: headSha, path: c.path, body: body)
-                if let i = state.comments.firstIndex(where: { $0.id == c.id }) {
-                    state.comments[i].status = .posted
-                    state.comments[i].githubId = id
-                }
-                persist(immediately: true)
-            } catch let e as GitHubError where e.status == 422 {
-                rejected.append(c)
+                sendResult = try await sender.send(ids, event: event, body: body, conversationOnly: conversationOnly)
+                state.reviewBody = nil; state.reviewEvent = nil
             }
-        }
-        for group in Self.summaryComments(for: rejected) {
-            try await github.createIssueComment(pr, body: group.body)
-            for c in group.comments {
-                if let i = state.comments.firstIndex(where: { $0.id == c.id }) { state.comments[i].status = .posted }
+            catch is CancellationError { sendError = "Odesílání zastaveno." }
+            catch let e as URLError where e.code == .cancelled { sendError = "Odesílání zastaveno." }
+            catch {
+                sendError = error.localizedDescription
+                linesUnanswered = error is ReviewSender.LinesUnanswered
             }
+            sendTask = nil
+            sendProgress = nil
             persist(immediately: true)
-        }
-        await reloadGitHubComments()
-        recomputeVisible()
-        return rejected
-    }
-
-    /// One PR comment per distinct comment text: the text once, then every place it applies to.
-    static func summaryComments(for comments: [DraftComment]) -> [(body: String, comments: [DraftComment])] {
-        var order: [String] = []
-        var groups: [String: [DraftComment]] = [:]
-        for c in comments {
-            let key = c.body.trimmingCharacters(in: .whitespacesAndNewlines)
-            if groups[key] == nil { order.append(key) }
-            groups[key, default: []].append(c)
-        }
-        return order.map { key in
-            let members = groups[key]!
-            let places = members.map { c -> String in
-                let range = c.startLine.map { $0 < c.line ? "\($0)-\(c.line)" : "\(c.line)" } ?? "\(c.line)"
-                return "- `\(c.path):\(range)`"
-            }
-            return ("\(key)\n\n\(places.joined(separator: "\n"))", members)
+            if sendResult != nil { await reloadGitHubComments() }
+            recomputeVisible()
         }
     }
 
-    /// Posts the comments as one review. A rejected (422) batch is halved until the offending comments are
-    /// isolated; those are appended to `rejected` (the caller posts them another way).
-    private func postInline(_ comments: [DraftComment], rejected: inout [DraftComment]) async throws {
-        guard let github, !comments.isEmpty else { return }
-        let input = comments.map { c -> GitHubAPI.ReviewCommentInput in
-            var start = c.startLine
-            if let s = start, !isInPRDiff(path: c.path, side: c.side, line: s) { start = nil }
-            return .init(path: c.path, line: c.line, side: c.side, startLine: start, body: c.body)
-        }
-        do {
-            try await github.createReview(pr, commitId: headSha, event: "COMMENT", body: "", comments: input)
-        } catch let e as GitHubError where e.status == 422 {
-            if comments.count == 1 {
-                rejected += comments
-            } else {
-                let mid = comments.count / 2
-                try await postInline(Array(comments[..<mid]), rejected: &rejected)
-                try await postInline(Array(comments[mid...]), rejected: &rejected)
-            }
-            return
-        }
-        for c in comments {
-            if let i = state.comments.firstIndex(where: { $0.id == c.id }) { state.comments[i].status = .posted }
-        }
-        persist(immediately: true)
-    }
+    func stopSending() { sendTask?.cancel() }
 
     // MARK: - Interdiff for a comment
 

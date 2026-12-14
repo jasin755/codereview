@@ -396,7 +396,12 @@ final class DiffCellView: NSView {
         (cm.status == .draft ? Theme.draftBg : Theme.commentBg).setFill(); path.fill()
         Theme.headerBorder.setStroke(); path.stroke()
         var x = box.minX + 12
-        x = pill(cm.status == .draft ? "Koncept" : "Odesláno", at: NSPoint(x: x, y: box.minY + 8),
+        let sent = switch cm.delivery {
+        case .file: "Odesláno k souboru"
+        case .conversation: "Odesláno do konverzace PR"
+        case .line, nil: "Odesláno"
+        }
+        x = pill(cm.status == .draft ? "Koncept" : sent, at: NSPoint(x: x, y: box.minY + 8),
                  color: cm.status == .draft ? Theme.changedOrange : Theme.viewedGreen).maxX + 8
         let range = cm.startLine.map { "ř. \($0)–\(cm.line)" } ?? "ř. \(cm.line)"
         x += text("Ty · \(range)\(cm.side == .left ? " (vlevo)" : "")", NSPoint(x: x, y: box.minY + 9), font: Theme.uiBold, color: Theme.secondary) + 8

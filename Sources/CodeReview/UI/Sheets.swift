@@ -143,65 +143,129 @@ struct SubmitReviewSheet: View {
     var session: ReviewSession
     @State private var body_ = ""
     @State private var event = "COMMENT"
-    @State private var sending = false
-    @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let drafts = session.state.comments.filter { $0.status == .draft }
-        let outside = drafts.filter { !session.isInPRDiff(path: $0.path, side: $0.side, line: $0.line) }
         VStack(alignment: .leading, spacing: 12) {
             Text("Odeslat review").font(.title3.bold())
-            Text("\(drafts.count) konceptů komentářů v \(Set(drafts.map(\.path)).count) souborech." +
-                 (outside.isEmpty ? "" : " \(outside.count) z nich je mimo diff PR → odejdou jako komentáře k souboru."))
-                .foregroundStyle(.secondary)
-            if drafts.count > 50 {
-                Text("Komentáře se odešlou po dávkách 50 (víc review najednou), aby je GitHub API zvládlo.").font(.caption).foregroundStyle(.secondary)
-            }
-            List(drafts) { c in
-                VStack(alignment: .leading) {
-                    Text("\(c.path):\(c.line)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                    Text(c.body).lineLimit(2)
-                }
-            }
-            .frame(height: 220)
-            Text("Souhrnný komentář").font(.headline)
-            TextEditor(text: $body_).frame(height: 100).overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
-            Picker("Typ", selection: $event) {
-                Text("Komentář").tag("COMMENT")
-                Text("Požadovat změny").tag("REQUEST_CHANGES")
-                Text("Schválit").tag("APPROVE")
-            }
-            .pickerStyle(.segmented)
-            if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-            HStack {
-                Spacer()
-                Button("Zrušit") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button {
-                    sending = true
-                    error = nil
-                    Task {
-                        do {
-                            let rejected = try await session.submitReview(event: event, body: body_)
-                            if rejected.isEmpty {
-                                dismiss()
-                            } else {
-                                self.error = "Odesláno. \(rejected.count) komentářů GitHub nepřijal jako inline (řádek není v jeho diffu), proto je appka poslala jako komentáře k PR – jeden pro každý druh komentáře, se seznamem míst."
-                            }
-                        } catch {
-                            self.error = error.localizedDescription
-                        }
-                        sending = false
-                    }
-                } label: {
-                    if sending { ProgressView().controlSize(.small) } else { Text("Odeslat na GitHub") }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(sending || (drafts.isEmpty && event == "COMMENT" && body_.isEmpty))
+            if let p = session.sendProgress {
+                sending(p)
+            } else if let r = session.sendResult {
+                result(r)
+            } else {
+                form
             }
         }
         .padding()
         .frame(width: 640)
+        .onAppear {
+            body_ = session.state.reviewBody ?? ""
+            event = session.state.reviewEvent ?? "COMMENT"
+        }
+        .onDisappear {
+            if session.sendResult == nil {
+                session.state.reviewBody = body_; session.state.reviewEvent = event
+                session.persist()
+            } else { session.sendResult = nil }
+        }
+    }
+
+    // MARK: Form
+
+    @ViewBuilder
+    private var form: some View {
+        let drafts = session.state.comments.filter { $0.status == .draft }
+        let outside = drafts.filter { !session.isInPRDiff(path: $0.path, side: $0.side, line: $0.line) }
+        let refused = drafts.filter { $0.refusedAtHead == session.headSha }.count
+        Text("\(drafts.count) \(czPlural(drafts.count, "koncept komentáře", "koncepty komentářů", "konceptů komentářů")) v \(Set(drafts.map(\.path)).count) souborech." +
+             (outside.isEmpty ? "" : " \(outside.count) z nich je mimo diff PR → odejdou jako komentáře k souboru."))
+            .foregroundStyle(.secondary)
+        Text("Co GitHub nedovolí připsat k řádku, pošle se do konverzace PR – jeden komentář pro každý text se seznamem míst."
+             + (refused == 0 ? "" : " Zatím je takových \(refused)."))
+            .font(.caption).foregroundStyle(.secondary)
+        List(drafts) { c in
+            VStack(alignment: .leading) {
+                Text("\(c.path):\(c.line)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text(c.body).lineLimit(2)
+            }
+        }
+        .frame(height: 220)
+        Text("Souhrnný komentář").font(.headline)
+        TextEditor(text: $body_).frame(height: 100).overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+        Picker("Typ", selection: $event) {
+            Text("Komentář").tag("COMMENT")
+            Text("Požadovat změny").tag("REQUEST_CHANGES")
+            Text("Schválit").tag("APPROVE")
+        }
+        .pickerStyle(.segmented)
+        let noBody = body_.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if event == "REQUEST_CHANGES", noBody {
+            Text("K požadavku na změny GitHub vyžaduje souhrnný komentář.").font(.caption).foregroundStyle(.orange)
+        }
+        if let error = session.sendError {
+            Text(error).foregroundStyle(.red).textSelection(.enabled)
+            Text("Co se stihlo odeslat, zůstává odeslané. Další pokus pokračuje zbytkem.").font(.caption).foregroundStyle(.secondary)
+        }
+        HStack {
+            Spacer()
+            Button("Zrušit") { dismiss() }.keyboardShortcut(.cancelAction)
+            if session.linesUnanswered {
+                Button("Poslat zbytek do konverzace PR") {
+                    session.startSending(event: event, body: noBody ? "" : body_, conversationOnly: true)
+                }
+                .disabled(event == "REQUEST_CHANGES" && noBody)
+            }
+            Button(session.sendError == nil ? "Odeslat na GitHub" : "Pokračovat v odesílání") {
+                session.startSending(event: event, body: noBody ? "" : body_)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(event == "REQUEST_CHANGES" ? noBody : drafts.isEmpty && event == "COMMENT" && noBody)
+        }
+    }
+
+    // MARK: Progress and result
+
+    @ViewBuilder
+    private func sending(_ p: ReviewSender.Progress) -> some View {
+        ProgressView(value: Double(p.done), total: Double(max(p.total, 1))) {
+            Text(p.text)
+        } currentValueLabel: {
+            Text("Odesláno \(p.done) z \(p.total)").monospacedDigit()
+        }
+        if let until = p.waitingUntil {
+            HStack(spacing: 4) {
+                Image(systemName: "hourglass").foregroundStyle(.orange)
+                Text(p.waitingFor == .rateLimit ? "GitHub chce zpomalit. Pokračuji sám za"
+                     : "GitHub nestihl odpovědět. Ověřím, co došlo, a zkusím menší dávku za")
+                Text(timerInterval: Date()...max(until, Date().addingTimeInterval(1)), countsDown: true).monospacedDigit()
+            }
+        }
+        Text("Posílá se pomalu schválně, aby tě GitHub nezablokoval. Okno můžeš zavřít, průběh je vidět v liště. PR ale nech otevřený.")
+            .font(.caption).foregroundStyle(.secondary)
+        HStack {
+            Button("Zastavit", role: .destructive) { session.stopSending() }
+            Spacer()
+            Button("Skrýt") { dismiss() }.keyboardShortcut(.cancelAction)
+        }
+    }
+
+    @ViewBuilder
+    private func result(_ r: ReviewSender.Outcome) -> some View {
+        Label("Odesláno", systemImage: "checkmark.circle.fill").font(.headline).foregroundStyle(.green)
+        Grid(alignment: .leading, verticalSpacing: 4) {
+            GridRow { Text("\(r.line)").monospacedDigit().bold(); Text("přímo k řádkům") }
+            GridRow { Text("\(r.file)").monospacedDigit().bold(); Text("jako komentář k souboru") }
+            GridRow { Text("\(r.conversation)").monospacedDigit().bold(); Text("v konverzaci PR, seskupené podle textu") }
+        }
+        if r.conversation > 0 {
+            Text("Do konverzace šly komentáře, které GitHub nedovolil připsat k řádku. U každého je v diffu napsáno, kde skončil.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        HStack {
+            Spacer()
+            Button("Otevřít PR na GitHubu") { NSWorkspace.shared.open(session.pr.htmlURL) }
+            Button("Hotovo") { dismiss() }.keyboardShortcut(.defaultAction)
+        }
     }
 }
 

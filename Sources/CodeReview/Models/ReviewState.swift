@@ -27,6 +27,11 @@ struct DraftComment: Codable, Identifiable, Hashable {
     var githubId: Int?
     var batchId: UUID?
     var resolvedLocally = false
+    /// Where a posted comment ended up (nil for comments posted by older versions).
+    var delivery: CommentDelivery?
+    /// PR head at which GitHub refused to place the comment on its line, and why – it is not tried again for that head.
+    var refusedAtHead: String?
+    var refusalReason: String?
 }
 
 struct Finding: Codable, Identifiable, Hashable {
@@ -144,6 +149,9 @@ struct ReviewState: Codable {
     var aiUsageTotal: Double?
     var aiMessages: [AIMessage] = []
     var snapshots: [Snapshot] = []
+    /// Summary and verdict of the review that is not sent yet.
+    var reviewBody: String?
+    var reviewEvent: String?
     var filters: SavedFilters?
     var skipPatterns: [String] = ["**/__Snapshots__/**", "**/*.xcassets/**", "graph.json"]
     var updatedAt = Date()

@@ -68,6 +68,11 @@ Nastavení (⌘,):
   výskyt, `⇧⌘G` předchozí, `Esc` hledání smaže. `⌘-klik` na symbol otevře definici / použití jako v diffu (panel přes soubor,
   *Zpět na soubor* ho zavře; u definice ve stejném souboru *Ukázat v celém souboru*).
 - **Review** se odesílá jako GitHub review (inline komentáře po dávkách 50). Řádky mimo diff odejdou jako komentáře k souboru.
+  Co GitHub nedovolí připsat k řádku (u PR nad 3 000 souborů často všechno), jde do konverzace PR – jeden komentář pro každý
+  text se seznamem míst. Posílá se nejvýš jeden zápis za 1,2 s a 450 za hodinu; když GitHub přesto ohlásí limit, appka počká
+  a pokračuje sama. Když GitHub dávku nestihne (502 po 10 s), appka ověří, co na PR přesto přibylo, a pošle zbytek po menších
+  dávkách (u velkých PR začíná na 10 komentářích). Každý výsledek se hned ukládá, takže po zastavení nebo chybě další pokus pokračuje zbytkem a nic nepošle
+  dvakrát. Souhrn a verdikt odchází jako poslední.
 
 ## Navigace v kódu (⌘-klik)
 
