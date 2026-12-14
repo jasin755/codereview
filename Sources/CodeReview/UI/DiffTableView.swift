@@ -544,6 +544,9 @@ struct DiffTableView: NSViewRepresentable {
                     })
                     menu.addItem(.separator())
                 }
+                if f.canShowImage {
+                    menu.addItem(item("Zobrazit obrázek ve velkém (f)") { [weak self] in self?.session.showFullFile(path: f.path) })
+                }
                 let viewed = session.viewState(f) == .viewed
                 menu.addItem(item(viewed ? "Označit jako nezobrazené" : "Označit jako zobrazené (v)") { [weak self] in
                     self?.session.toggleViewed(f.path)

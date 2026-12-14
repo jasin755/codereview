@@ -67,6 +67,9 @@ Nastavení (⌘,):
   s komentářem ho upraví (u vlákna z GitHubu odpoví). Okno se přitom nezavírá. Hledání v souboru: `⌘F`, `⏎` / `⌘G` další
   výskyt, `⇧⌘G` předchozí, `Esc` hledání smaže. `⌘-klik` na symbol otevře definici / použití jako v diffu (panel přes soubor,
   *Zpět na soubor* ho zavře; u definice ve stejném souboru *Ukázat v celém souboru*).
+- **Obrázky**: klik na obrázek v diffu, tlačítko *Zvětšit obrázek* nebo `f` ho otevře přes celé okno – verze Před a Po vedle sebe
+  nebo jednotlivě (mezerník je střídá na stejném místě), zoom gestem, dvojklikem a ⌘+ / ⌘− / ⌘0 / ⌘1, posun tažením,
+  ← → další obrázek v PR, `v` označí jako zobrazené
 - **Review** se odesílá jako GitHub review (inline komentáře po dávkách 50). Řádky mimo diff odejdou jako komentáře k souboru.
   Co GitHub nedovolí připsat k řádku (u PR nad 3 000 souborů často všechno), jde do konverzace PR – jeden komentář pro každý
   text se seznamem míst. Posílá se nejvýš jeden zápis za 1,2 s a 450 za hodinu; když GitHub přesto ohlásí limit, appka počká

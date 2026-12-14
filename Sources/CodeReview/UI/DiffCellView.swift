@@ -149,16 +149,16 @@ final class DiffCellView: NSView {
         let font = NSFont.systemFont(ofSize: 12, weight: .medium)
         let lw = (label as NSString).size(withAttributes: [.font: font]).width
         let box = NSRect(x: right - lw - 36, y: 7, width: lw + 34, height: 22)
-        // "Whole file" button left of the viewed toggle (not for binaries/images – there is no text to show).
+        // "Whole file" button left of the viewed toggle (for images the image viewer; other binaries have nothing to show).
         var titleLimit = box.minX - 12
-        if !f.isBinary && !f.isImage {
-            let fl = "Celý soubor"
+        if f.canShowImage || (!f.isBinary && !f.isImage) {
+            let fl = f.canShowImage ? "Zvětšit obrázek" : "Celý soubor"
             let fw = (fl as NSString).size(withAttributes: [.font: font]).width
             let fbox = NSRect(x: box.minX - fw - 38, y: 7, width: fw + 30, height: 22)
             let fpath = NSBezierPath(roundedRect: fbox, xRadius: 6, yRadius: 6)
             NSColor.controlBackgroundColor.setFill(); fpath.fill()
             Theme.headerBorder.setStroke(); fpath.stroke()
-            if let img = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: nil)?
+            if let img = NSImage(systemSymbolName: f.canShowImage ? "arrow.up.left.and.arrow.down.right" : "doc.text.magnifyingglass", accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: 12, weight: .regular).applying(.init(paletteColors: [Theme.secondary]))) {
                 img.draw(in: NSRect(x: fbox.minX + 6, y: fbox.minY + 3, width: 15, height: 16))
             }
@@ -362,7 +362,7 @@ final class DiffCellView: NSView {
         NSColor.textBackgroundColor.setFill(); bounds.fill()
         let w = min(visibleW, 1400)
         let half = (w - 60) / 2
-        for (i, sha) in [f.status == .added ? nil : f.oldBlob, f.status == .deleted ? nil : f.newBlob].enumerated() {
+        for (i, sha) in [f.oldImageBlob, f.newImageBlob].enumerated() {
             let frame = NSRect(x: visibleX + 20 + CGFloat(i) * (half + 20), y: 24, width: half, height: bounds.height - 34)
             _ = text(i == 0 ? "Před" : "Po", NSPoint(x: frame.minX, y: 4), font: Theme.uiBold, color: i == 0 ? .systemRed : Theme.viewedGreen)
             Theme.emptyBg.setFill(); NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).fill()
@@ -373,6 +373,9 @@ final class DiffCellView: NSView {
                 let dw = sz.width * scale, dh = sz.height * scale
                 img.draw(in: NSRect(x: frame.midX - dw / 2, y: frame.midY - dh / 2, width: dw, height: dh),
                          from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                hotspots.append((frame, { [weak s] in s?.showFullFile(path: f.path) }))
+            } else if let err = s.imageErrors[sha] {
+                _ = text(err, NSPoint(x: frame.minX + 16, y: frame.midY - 8), color: Theme.secondary)
             } else {
                 _ = text("Načítám…", NSPoint(x: frame.midX - 30, y: frame.midY - 8), color: Theme.secondary)
             }

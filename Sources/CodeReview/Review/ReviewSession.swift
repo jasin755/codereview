@@ -119,7 +119,17 @@ final class ReviewSession {
     /// Whole-file modal.
     var fullFileRequest: FullFileRequest?
 
+    /// Image viewer modal.
+    var imageRequest: ImageViewerRequest?
+
+    /// Images among the currently listed files, in display order.
+    var imagePaths: [String] { visible.map { files[$0] }.filter(\.canShowImage).map(\.path) }
+
     func showFullFile(path: String, line: Int? = nil, side: Side = .right) {
+        if files.first(where: { $0.path == path })?.canShowImage == true {
+            imageRequest = ImageViewerRequest(path: path)
+            return
+        }
         // In "since viewed" mode the left side numbers belong to the viewed version, not to the PR base.
         let line = compareMode == .sinceViewed && side == .left ? nil : line
         fullFileRequest = FullFileRequest(path: path, line: line, side: side)
@@ -166,8 +176,10 @@ final class ReviewSession {
     @ObservationIgnored var worktreeTask: Task<URL, Error>?
     @ObservationIgnored var worktreeHead = ""
     private var skipGlobs: [Glob] = []
-    private var imageCache = NSCache<NSString, NSImage>()
-    private var imageLoading = Set<String>()
+    @ObservationIgnored private var imageCache = NSCache<NSString, NSImage>()
+    @ObservationIgnored private var imageLoading = Set<String>()
+    /// Why an image can't be shown, by blob.
+    @ObservationIgnored private(set) var imageErrors: [String: String] = [:]
 
     init(pr: PRRef) {
         self.pr = pr
@@ -740,15 +752,26 @@ final class ReviewSession {
     func image(_ sha: String?) -> NSImage? {
         guard let sha, !sha.allSatisfy({ $0 == "0" }) else { return nil }
         if let img = imageCache.object(forKey: sha as NSString) { return img }
-        guard !imageLoading.contains(sha), let repo else { return nil }
+        guard !imageLoading.contains(sha), imageErrors[sha] == nil, repo != nil else { return nil }
         imageLoading.insert(sha)
         Task {
-            if let d = try? await repo.catFile(sha), let img = NSImage(data: d) {
-                imageCache.setObject(img, forKey: sha as NSString)
-                rowsVersion += 1
-            }
+            do { _ = try await loadImage(sha) } catch { imageErrors[sha] = error.localizedDescription }
+            imageLoading.remove(sha)
+            rowsVersion += 1
         }
         return nil
+    }
+
+    func loadImage(_ sha: String) async throws -> NSImage {
+        if let img = imageCache.object(forKey: sha as NSString) { return img }
+        guard let repo else { throw GitHubError(status: 0, message: "Repozitář ještě není načtený") }
+        let data = try await repo.catFile(sha)
+        guard let img = NSImage(data: data), img.isValid else {
+            let lfs = data.starts(with: Data("version https://git-lfs".utf8))
+            throw GitHubError(status: 0, message: lfs ? "Soubor je uložený v Git LFS" : "Neznámý formát obrázku")
+        }
+        imageCache.setObject(img, forKey: sha as NSString)
+        return img
     }
 
     // MARK: - Bulk actions

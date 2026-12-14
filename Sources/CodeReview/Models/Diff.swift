@@ -72,6 +72,16 @@ struct FileDiff: Identifiable {
         return ["png", "jpg", "jpeg", "gif", "pdf", "heic", "webp", "tiff"].contains(ext)
     }
 
+    /// Blobs of both versions of an image (nil = there is no such version).
+    var oldImageBlob: String? { isImage && status != .added ? Self.existing(oldBlob) : nil }
+    var newImageBlob: String? { isImage && status != .deleted ? Self.existing(newBlob) : nil }
+    /// False also for an image that was only renamed (git gives no blobs for it).
+    var canShowImage: Bool { oldImageBlob != nil || newImageBlob != nil }
+
+    private static func existing(_ blob: String?) -> String? {
+        blob.flatMap { $0.allSatisfy { $0 == "0" } ? nil : $0 }
+    }
+
     /// Finds the line inside the diff for a given side/line number.
     func locate(line: Int, side: Side) -> (hunk: Int, line: Int)? {
         for (hi, h) in hunks.enumerated() {
