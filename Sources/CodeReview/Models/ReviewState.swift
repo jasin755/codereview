@@ -199,8 +199,8 @@ struct RecentPR: Codable, Identifiable, Hashable {
 }
 
 enum RecentPRs {
-    static func load() -> [RecentPR] {
-        guard let d = UserDefaults.standard.data(forKey: "recentPRs"),
+    static func load(_ defaults: UserDefaults = .standard) -> [RecentPR] {
+        guard let d = defaults.data(forKey: "recentPRs"),
               let l = try? JSONDecoder().decode([RecentPR].self, from: d) else { return [] }
         return l
     }

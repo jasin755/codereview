@@ -52,6 +52,10 @@ final class ReviewSession {
     var threads: [GHThread] = []
     var hunkSignatureCount: [Int: Int] = [:]
     var newHeadSinceLastVisit = false
+    /// When the PR was last loaded from GitHub.
+    @ObservationIgnored private var loadedAt: Date?
+    /// Top row of the diff, to come back to after a look at the list of PRs.
+    @ObservationIgnored var topRow: Int?
 
     // View options
     var compareMode: CompareMode = .fullPR
@@ -259,6 +263,7 @@ final class ReviewSession {
             await reloadGitHubComments()
             loadingMessage = nil
             isReady = true
+            loadedAt = Date()
             persist()
             Task { await buildSymbolIndex() }
         } catch {
@@ -353,6 +358,19 @@ final class ReviewSession {
 
     func refresh() {
         Task { await load() }
+    }
+
+    /// Something runs here that must not be lost when the user leaves for the list of PRs.
+    var isWorking: Bool { isBusyOnGitHub || aiRunning || loadingMessage != nil }
+
+    /// The user came back from the list of PRs.
+    /// - Parameter known: PR head in the list and when it was read.
+    func resume(known: (head: String, date: Date)?) {
+        if loadingMessage != nil { return }
+        guard isReady else { refresh(); return }
+        if let topRow { scrollTo(row: topRow) }
+        if let known, let loadedAt, known.date > loadedAt, !known.head.isEmpty, known.head != headSha, !isBusyOnGitHub { refresh() }
+        else { Task { await reloadGitHubComments() } }
     }
 
     func reloadGitHubComments() async {

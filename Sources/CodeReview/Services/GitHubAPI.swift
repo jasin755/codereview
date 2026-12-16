@@ -141,6 +141,15 @@ final class GitHubAPI {
         return try JSONDecoder().decode(GHUser.self, from: d).login
     }
 
+    /// The raw answer; GraphQL reports most errors inside it with status 200.
+    func graphql(_ query: String, variables: [String: Any]) async throws -> Data {
+        try await request("POST", "/graphql", body: ["query": query, "variables": variables]).0
+    }
+
+    func checkRepository(_ slug: String) async throws {
+        _ = try await request("GET", "/repos/\(slug)")
+    }
+
     func pullRequest(_ pr: PRRef) async throws -> PRInfo {
         let (d, _) = try await request("GET", "/repos/\(pr.slug)/pulls/\(pr.number)")
         guard let j = try JSONSerialization.jsonObject(with: d) as? [String: Any],

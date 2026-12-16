@@ -31,6 +31,23 @@ Nastavení (⌘,):
   v Nastavení (`auto` nebo konkrétní ID, např. `claude-sonnet-5.5`, `gpt-6.2-sol`). Konverzaci může dál vést jen ten, kdo ji
   začal – po přepnutí poskytovatele začne nová.
 
+## Seznam pull requestů
+
+Po startu se ukážou otevřené PR ze sledovaných repozitářů. V Nastavení → *Pull requesty* se volí, jestli ze **všech**, kam má
+token přístup, nebo **jen z vybraných** (přidat jde i cizí veřejný repozitář).
+
+- **Sekce**: všechny otevřené, *Čeká na moje review* (i přes tým), moje a nedávno otevřené v aplikaci (i zavřené a sloučené); pod
+  nimi jednotlivé repozitáře.
+- **Hledání** (`⌘F`) prochází název, popis, číslo, větve, autora a tagy bez ohledu na háčky a čárky; musí sedět všechna slova.
+  Když se shoda najde jen v popisu, ukáže se ten řádek. `↑` `↓` vybírá, `⏎` otevře. Vložená adresa PR ho otevře rovnou.
+- **Filtry**: autoři (kterýkoli z vybraných), tagy (všechny vybrané / aspoň jeden), skrytí konceptů. U každé hodnoty je počet PR.
+  Filtry se pamatují i do dalšího spuštění, hledaný text ne.
+- U každého PR je vidět, kolik souborů už je zobrazených, kolik komentářů čeká na odeslání a jestli přibyly commity.
+- **Zpět** z PR vede *Seznam PR* v postranním panelu, šipka v liště nebo `⌘[`. Poslední tři review zůstávají v paměti, takže se
+  otevřou hned na stejném místě, a odesílání i odpověď asistenta běží dál (průběh je vidět v seznamu).
+- Seznam se načítá přes GraphQL (víc repozitářů jedním dotazem; co GitHub nestihne, zkusí se po menších částech), obnovuje se
+  po startu, po návratu a každých 5 minut. Poslední podoba je v `pulls.json`, takže je po startu vidět hned.
+
 ## Jak to funguje
 
 - **Diff lokálně přes git**: blobless bare clone (`~/Library/Application Support/CodeReview/repos`), fetch `refs/pull/N/head`

@@ -25,13 +25,14 @@ struct SettingsView: View {
                         Keychain.set(Secrets.githubAccount, githubToken.trimmingCharacters(in: .whitespacesAndNewlines))
                         Task {
                             guard let t = await Secrets.githubToken() else { githubStatus = "Žádný token"; return }
-                            do { githubStatus = "✓ přihlášen jako \(try await GitHubAPI(token: t).currentUser())" }
+                            do { githubStatus = "✓ přihlášen jako \(try await GitHubAPI(token: t).currentUser())"; PullList.shared.refresh() }
                             catch { githubStatus = "✗ \(error.localizedDescription)" }
                         }
                     }
                     Text(githubStatus).font(.caption)
                 }
             }
+            WatchedReposSection(list: .shared)
             Section("AI asistent") {
                 Picker("Poskytovatel", selection: $provider) {
                     ForEach(AIProvider.allCases) { Text($0.title).tag($0.rawValue) }
@@ -84,5 +85,91 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 620, height: 800)
+    }
+}
+
+/// Repositories whose pull requests the start screen lists.
+struct WatchedReposSection: View {
+    @Bindable var list: PullList
+    @State private var search = ""
+    @State private var added = ""
+
+    var body: some View {
+        Section("Pull requesty") {
+            Picker("Sledovat", selection: $list.watched.all) {
+                Text("Všechny repozitáře, kam mám přístup").tag(true)
+                Text("Jen vybrané").tag(false)
+            }
+            .pickerStyle(.radioGroup)
+            if list.watched.all {
+                Text("V seznamu po startu budou otevřené PR ze všech repozitářů, které tvůj token vidí.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                chosen
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var chosen: some View {
+        HStack {
+            TextField("Hledat repozitář", text: $search, prompt: Text("Hledat repozitář"))
+                .labelsHidden()
+            if list.isLoadingRepositories { ProgressView().controlSize(.small) }
+            Button { Task { await list.loadRepositories() } } label: { Image(systemName: "arrow.clockwise") }
+                .help("Načíst repozitáře z GitHubu znovu").disabled(list.isLoadingRepositories)
+        }
+        .task { if list.repositories.isEmpty { await list.loadRepositories() } }
+        let shown = rows
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 5) {
+                ForEach(shown) { r in
+                    Toggle(isOn: Binding(get: { list.watched.contains(r.slug) }, set: { set(r.slug, $0) })) {
+                        HStack {
+                            Text(r.slug).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            if r.openPulls > 0 { Text("\(r.openPulls) PR").foregroundStyle(.secondary).monospacedDigit() }
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                }
+                if shown.isEmpty, !list.isLoadingRepositories {
+                    Text(search.isEmpty ? "Žádné repozitáře." : "Nic neodpovídá „\(search)“.").foregroundStyle(.secondary)
+                }
+            }
+            .padding(.trailing, 10)
+        }
+        .frame(height: 190)
+        HStack {
+            TextField("Přidat jiný", text: $added, prompt: Text("owner/repo nebo adresa na GitHubu")).onSubmit(add)
+            Button("Přidat", action: add).disabled(WatchedRepos.parse(added) == nil)
+        }
+        Text("Vybráno: \(list.watched.selected.count). Přidat jde i veřejný repozitář, do kterého nepatříš.")
+            .font(.caption).foregroundStyle(.secondary)
+        if list.repositoriesIncomplete {
+            Label("Některé organizace chybí, protože token nemá povolené jejich SSO (na GitHubu u tokenu *Configure SSO*).", systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+        }
+        if let e = list.repositoriesError { Text(e).font(.caption).foregroundStyle(.red) }
+    }
+
+    /// Chosen repositories the token does not list come first, so they can be removed again.
+    private var rows: [RepoSummary] {
+        let known = Set(list.repositories.map { $0.slug.lowercased() })
+        let extra = list.watched.selected.filter { !known.contains($0.lowercased()) }.map { RepoSummary(slug: $0, openPulls: 0) }
+        let all = extra + list.repositories
+        let q = search.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty ? all : all.filter { $0.slug.localizedStandardContains(q) }
+    }
+
+    private func set(_ slug: String, _ on: Bool) {
+        list.watched.selected.removeAll { $0.caseInsensitiveCompare(slug) == .orderedSame }
+        if on { list.watched.selected.append(slug) }
+    }
+
+    private func add() {
+        guard let slug = WatchedRepos.parse(added) else { return }
+        set(slug, true)
+        added = ""
     }
 }

@@ -228,6 +228,7 @@ struct DiffTableView: NSViewRepresentable {
             // the sticky header covers the top; look just under it
             let r = table.row(at: NSPoint(x: 1, y: vis.minY + Self.headerH + 1))
             guard r >= 0, r < rows.count else { return }
+            session.topRow = r
             let f = Int(rows[r].file)
             if f != reportedFile {
                 reportedFile = f
@@ -239,6 +240,7 @@ struct DiffTableView: NSViewRepresentable {
             guard let table, row >= 0, row < rows.count else { return }
             suppressReportUntil = Date().addingTimeInterval(0.15)
             reportedFile = Int(rows[row].file)
+            session.topRow = row
             if session.currentFile != reportedFile { session.currentFile = reportedFile }
             let offset: CGFloat = rows[row].kind == .fileHeader ? 0 : Self.headerH
             scrollTo(y: table.rect(ofRow: row).minY - offset)

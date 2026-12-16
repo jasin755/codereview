@@ -9,7 +9,7 @@ struct ReviewView: View {
 
     var body: some View {
         NavigationSplitView {
-            SidebarView(session: session, showSkip: $showSkip)
+            SidebarView(session: session, close: close, showSkip: $showSkip)
                 .navigationSplitViewColumnWidth(min: 260, ideal: 340, max: WindowLayout.sidebarMax)
         } detail: {
             ZStack {
@@ -91,9 +91,7 @@ struct ReviewView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusAI)) { _ in showAI = true }
         .onDisappear {
-            // The PR can be opened again with a state of its own, so nothing may go on changing this one.
-            session.stopSending()
-            session.stopEditing()
+            // The session stays in `OpenReviews`, so sending or the assistant's answer goes on while the list is shown.
             session.persist(immediately: true)
         }
     }
@@ -133,7 +131,9 @@ struct ReviewView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
-            Button { close() } label: { Image(systemName: "chevron.backward") }.help("Zpět na výběr PR")
+            Button { close() } label: { Label("Seznam PR", systemImage: "chevron.backward") }
+                .keyboardShortcut("[", modifiers: .command)
+                .help("Zpět na seznam pull requestů (⌘[). Rozdělaná práce zůstane uložená a co běží, poběží dál.")
         }
         // Separate items (not one big group), so a narrow diff column can move what does not fit into the » menu.
         ToolbarItem {
@@ -235,12 +235,17 @@ struct LoadingView: View {
 
 struct SidebarView: View {
     @Bindable var session: ReviewSession
+    var close: () -> Void
     @Binding var showSkip: Bool
     @State private var showFilters = false
 
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
+                // With its name here; in the toolbar the name would push "Odeslat review" into the » menu.
+                Button(action: close) { Label("Seznam PR", systemImage: "chevron.backward") }
+                    .buttonStyle(.link)
+                    .help("Zpět na seznam pull requestů (⌘[)")
                 progress
                 // In the sidebar: the toolbar hides what does not fit into its » menu.
                 Button { session.showMyComments() } label: {
