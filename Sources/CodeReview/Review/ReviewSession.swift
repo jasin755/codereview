@@ -108,6 +108,13 @@ final class ReviewSession {
     /// Bulk-review state per chat message, so closing the sheet does not lose groups, comments and selection.
     @ObservationIgnored private var bulkReviews: [UUID: BulkReviewModel] = [:]
     var showSubmit = false
+    /// List of the user's comments.
+    var commentsRequest: MyCommentsRequest?
+    var editProgress: ReviewSender.Progress?
+    /// How the last edit on GitHub ended.
+    var editResult: String?
+    var editError: String?
+    private var editTask: Task<Void, Never>?
     var sendProgress: ReviewSender.Progress?
     var sendResult: ReviewSender.Outcome?
     var sendError: String?
@@ -700,7 +707,7 @@ final class ReviewSession {
     /// Sends all drafts in the background: it can take minutes when GitHub asks to slow down. Progress is in `sendProgress`,
     /// the result in `sendResult` / `sendError`; what was sent stays sent when it is stopped.
     func startSending(event: String, body: String, conversationOnly: Bool = false) {
-        guard let github, sendTask == nil else { return }
+        guard let github, sendTask == nil, editTask == nil else { return }
         sendError = nil; sendResult = nil; linesUnanswered = false
         state.reviewBody = body; state.reviewEvent = event
         persist()
@@ -736,6 +743,47 @@ final class ReviewSession {
     }
 
     func stopSending() { sendTask?.cancel() }
+
+    var isEditingSent: Bool { editTask != nil }
+    /// Comments are being sent or rewritten; the PR must not be reloaded meanwhile.
+    var isBusyOnGitHub: Bool { isSending || isEditingSent }
+
+    /// Rewrites sent comments on GitHub in the background. Progress is in `editProgress`, the result in `editResult` / `editError`.
+    /// - Parameter gateway: replaced in tests.
+    func editSent(_ ids: Set<UUID>, to body: String, gateway: SentCommentGateway? = nil, clock: GitHubPacer.Clock = .init()) {
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let comments = state.comments.filter { ids.contains($0.id) && $0.status == .posted }
+        guard let github = gateway ?? github, !isBusyOnGitHub, !text.isEmpty, !comments.isEmpty else { return }
+        editResult = nil; editError = nil
+        let editor = SentCommentEditor(github: github, pr: pr, clock: clock, update: { [unowned self] id, change in
+            guard let i = state.comments.firstIndex(where: { $0.id == id }) else { return }
+            change(&state.comments[i])
+            persist()
+        }, report: { [unowned self] in editProgress = $0 })
+        editTask = Task {
+            do {
+                let r = try await editor.edit(comments, to: text)
+                if r.edited > 0 {
+                    editResult = "Opraveno na GitHubu: \(r.edited) \(czPlural(r.edited, "místo", "místa", "míst"))."
+                }
+                if r.missing > 0 {
+                    editError = "\(r.missing) \(czPlural(r.missing, "komentář", "komentáře", "komentářů")) na GitHubu nemá text, který appka odeslala – někdo ho tam změnil nebo smazal. Zůstává beze změny."
+                }
+            } catch {
+                let left = state.comments.filter { ids.contains($0.id) && $0.body != text }.count
+                let stopped = error is CancellationError || (error as? URLError)?.code == .cancelled
+                editError = (stopped ? "Oprava zastavena." : error.localizedDescription)
+                    + " Opraveno \(comments.count - left) z \(comments.count), zbytek má dál starý text. Dalším uložením budeš pokračovat."
+            }
+            editTask = nil
+            editProgress = nil
+            persist(immediately: true)
+            await reloadGitHubComments()
+            recomputeVisible()
+        }
+    }
+
+    func stopEditing() { editTask?.cancel() }
 
     // MARK: - Interdiff for a comment
 

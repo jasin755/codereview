@@ -137,7 +137,7 @@ final class ReviewSenderTests: XCTestCase {
     func testGivesUpAfterSeveralWaits() async throws {
         make(10); gh.perMinute = 0
         do { _ = try await send(); XCTFail("should throw") } catch let e as GitHubError { XCTAssertTrue(e.isRateLimit) }
-        XCTAssertEqual(gh.attempts.count, ReviewSender.maxWaits + 1)
+        XCTAssertEqual(gh.attempts.count, GitHubPacer.maxWaits + 1)
         XCTAssertTrue(comments.allSatisfy { $0.status == .draft && $0.refusedAtHead == nil })
     }
 
@@ -204,8 +204,8 @@ final class ReviewSenderTests: XCTestCase {
     }
 
     func testErrorKinds() {
-        XCTAssertTrue(ReviewSender.isNoAnswer(GitHubError(status: 502, message: "Server Error")))
-        XCTAssertFalse(ReviewSender.isNoAnswer(URLError(.notConnectedToInternet)))
+        XCTAssertTrue(GitHubPacer.isNoAnswer(GitHubError(status: 502, message: "Server Error")))
+        XCTAssertFalse(GitHubPacer.isNoAnswer(URLError(.notConnectedToInternet)))
         XCTAssertTrue(GitHubError(status: 403, message: "You have exceeded a secondary rate limit").isRateLimit)
         XCTAssertTrue(GitHubError(status: 422, message: "was submitted too quickly").isRateLimit)
         XCTAssertTrue(GitHubError(status: 422, message: "Path could not be resolved").isPlacementError)

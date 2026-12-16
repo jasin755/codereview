@@ -422,6 +422,7 @@ final class DiffCellView: NSView {
             lx += link("Upravit", at: NSPoint(x: lx, y: ly)) { [weak s] in s?.editComment(cm) } + 14
             lx += link("Smazat", at: NSPoint(x: lx, y: ly), color: .systemRed) { [weak s] in s?.deleteComment(cm) } + 14
         } else {
+            lx += link("Upravit na GitHubu…", at: NSPoint(x: lx, y: ly)) { [weak s] in s?.showMyComments(cm) } + 14
             lx += link(cm.resolvedLocally ? "Znovu otevřít" : "Označit jako vyřešené", at: NSPoint(x: lx, y: ly)) { [weak s] in s?.toggleResolved(cm) } + 14
         }
         if s.fileChangedSince(cm) {

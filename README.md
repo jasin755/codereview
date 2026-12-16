@@ -70,6 +70,11 @@ Nastavení (⌘,):
 - **Obrázky**: klik na obrázek v diffu, tlačítko *Zvětšit obrázek* nebo `f` ho otevře přes celé okno – verze Před a Po vedle sebe
   nebo jednotlivě (mezerník je střídá na stejném místě), zoom gestem, dvojklikem a ⌘+ / ⌘− / ⌘0 / ⌘1, posun tažením,
   ← → další obrázek v PR, `v` označí jako zobrazené
+- **Moje komentáře**: tlačítko v postranním panelu vypíše neodeslané i odeslané komentáře (stejný text na více místech jen
+  jednou), hledá v textu i cestě bez ohledu na háčky a čárky a u každého ukáže kód a editor. Text jde opravit na jednom místě,
+  nebo na všech najednou. Seznam se otevře i z okna *Odeslat review* kliknutím na komentář a z diffu přes *Upravit na GitHubu…*.
+  U odeslaných se text mění rovnou na GitHubu (u konverzace PR společný komentář pro všechna jeho místa), jeden zápis za 1,2 s;
+  po zastavení nebo chybě má zbytek dál starý text a další uložení pokračuje. Co mezitím někdo změnil na webu, appka nepřepíše.
 - **Review** se odesílá jako GitHub review (inline komentáře po dávkách 50). Řádky mimo diff odejdou jako komentáře k souboru.
   Co GitHub nedovolí připsat k řádku (u PR nad 3 000 souborů často všechno), jde do konverzace PR – jeden komentář pro každý
   text se seznamem míst. Posílá se nejvýš jeden zápis za 1,2 s a 450 za hodinu; když GitHub přesto ohlásí limit, appka počká

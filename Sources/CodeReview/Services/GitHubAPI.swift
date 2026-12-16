@@ -57,6 +57,13 @@ struct GHReviewComment: Codable, Identifiable {
     var diff_hunk: String?
 }
 
+/// A comment in the PR conversation.
+struct GHIssueComment: Codable {
+    var id: Int
+    var body: String?
+    var user: GHUser?
+}
+
 struct GitHubError: LocalizedError {
     var status: Int
     var message: String
@@ -86,6 +93,9 @@ final class GitHubAPI {
         self.token = token
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 120
+        // GitHub lets answers be cached for a minute; after a write we need to see what is really there.
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
         session = URLSession(configuration: cfg)
     }
 
@@ -165,13 +175,15 @@ final class GitHubAPI {
         return all
     }
 
-    func issueCommentBodies(_ pr: PRRef) async throws -> [String] {
-        struct C: Decodable { var body: String? }
-        var all: [String] = []
+    func issueCommentBodies(_ pr: PRRef) async throws -> [String] { try await issueComments(pr).compactMap(\.body) }
+
+    /// Comments in the PR conversation.
+    func issueComments(_ pr: PRRef) async throws -> [GHIssueComment] {
+        var all: [GHIssueComment] = []
         var next: String? = "/repos/\(pr.slug)/issues/\(pr.number)/comments?per_page=100"
         while let url = next {
             let (d, resp) = try await request("GET", url)
-            all += try JSONDecoder().decode([C].self, from: d).compactMap(\.body)
+            all += try JSONDecoder().decode([GHIssueComment].self, from: d)
             next = Self.nextLink(resp.value(forHTTPHeaderField: "Link"))
         }
         return all
@@ -225,6 +237,14 @@ final class GitHubAPI {
     func createIssueComment(_ pr: PRRef, body: String) async throws -> Int {
         let (d, _) = try await request("POST", "/repos/\(pr.slug)/issues/\(pr.number)/comments", body: ["body": body])
         return ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["id"] as? Int ?? 0
+    }
+
+    func updateReviewComment(_ pr: PRRef, id: Int, body: String) async throws {
+        _ = try await request("PATCH", "/repos/\(pr.slug)/pulls/comments/\(id)", body: ["body": body])
+    }
+
+    func updateIssueComment(_ pr: PRRef, id: Int, body: String) async throws {
+        _ = try await request("PATCH", "/repos/\(pr.slug)/issues/comments/\(id)", body: ["body": body])
     }
 
     func reply(_ pr: PRRef, to commentId: Int, body: String) async throws {

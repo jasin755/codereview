@@ -23,32 +23,24 @@ enum CommentDelivery: String, Codable { case line, file, conversation }
 /// its diff go to the PR conversation, one comment per distinct text.
 @MainActor
 final class ReviewSender {
-    enum WaitReason { case rateLimit, noAnswer }
+    typealias Clock = GitHubPacer.Clock
     struct Progress: Equatable {
         var done = 0
         var total = 0
         var text = ""
         /// GitHub asked to wait; sending continues by itself then.
         var waitingUntil: Date?
-        var waitingFor = WaitReason.rateLimit
+        var waitingFor = GitHubPacer.WaitReason.rateLimit
     }
     struct Outcome: Equatable {
         var line = 0, file = 0, conversation = 0
         var total: Int { line + file + conversation }
     }
-    /// Replaced in tests, so they don't really wait.
-    struct Clock {
-        var now: () -> Date = { Date() }
-        var sleep: (TimeInterval) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }
-    }
-
     static let batchSize = 50
     /// GitHub needs much longer for a comment in a PR with thousands of files.
     static let oversizedBatchSize = 10
-    static let maxUnanswered = 4
+    static let maxUnanswered = GitHubPacer.maxUnanswered
     static let probes = 8
-    static let hourlyWrites = 450
-    static let maxWaits = 6
 
     private let github: ReviewGateway
     private let pr: PRRef
@@ -61,20 +53,22 @@ final class ReviewSender {
     private let draft: (UUID) -> DraftComment?
     private let update: (UUID, (inout DraftComment) -> Void) -> Void
     private let report: (Progress) -> Void
-    private let clock: Clock
+    private let pacer: GitHubPacer
 
     private var progress = Progress() { didSet { if progress != oldValue { report(progress) } } }
     private var outcome = Outcome()
-    private var writes: [Date] = []
-    private var pause: TimeInterval = 1.2
 
     init(github: ReviewGateway, pr: PRRef, head: String, oversized: Bool, clock: Clock = Clock(),
          isInDiff: @escaping (DraftComment) -> Bool, isStartInDiff: @escaping (DraftComment) -> Bool,
          draft: @escaping (UUID) -> DraftComment?, update: @escaping (UUID, (inout DraftComment) -> Void) -> Void,
          report: @escaping (Progress) -> Void) {
-        self.github = github; self.pr = pr; self.head = head; self.oversized = oversized; self.clock = clock
+        self.github = github; self.pr = pr; self.head = head; self.oversized = oversized; pacer = GitHubPacer(clock: clock)
         self.isInDiff = isInDiff; self.isStartInDiff = isStartInDiff
         self.draft = draft; self.update = update; self.report = report
+        pacer.onWait = { [unowned self] until, reason in
+            if until != nil { progress.waitingFor = reason }
+            progress.waitingUntil = until
+        }
     }
 
     /// - Parameter conversationOnly: don't try lines and files any more, send the rest to the PR conversation.
@@ -90,13 +84,12 @@ final class ReviewSender {
         progress.text = "Odesílám komentáře k souborům…"
         for id in ids {
             guard let c = open(id), !isRefused(c), !isInDiff(c) else { continue }
-            let quoted = c.lineText.isEmpty ? "" : "\n```\n\(c.lineText)\n```\n"
-            let text = "**Řádek \(c.line)** (mimo diff)\(quoted)\n\(c.body)"
+            let text = Self.fileComment(c, body: c.body)
             do {
-                let gid = try await writeOnce {
+                let gid = try await pacer.writeOnce {
                     try await self.github.createFileComment(self.pr, commitId: self.head, path: c.path, body: text)
                 } arrived: {
-                    try await self.read { try await self.github.reviewComments(self.pr) }
+                    try await self.pacer.read { try await self.github.reviewComments(self.pr) }
                         .contains { $0.path == c.path && Self.trim($0.body) == Self.trim(text) }
                 }
                 delivered([id], .file, githubId: gid)
@@ -105,10 +98,10 @@ final class ReviewSender {
 
         progress.text = "Odesílám zbylé komentáře do konverzace PR…"
         for group in Self.conversationComments(for: ids.compactMap(open).filter(isRefused)) {
-            _ = try await writeOnce {
+            _ = try await pacer.writeOnce {
                 try await self.github.createIssueComment(self.pr, body: group.body)
             } arrived: {
-                try await self.read { try await self.github.issueCommentBodies(self.pr) }.contains { Self.trim($0) == Self.trim(group.body) }
+                try await self.pacer.read { try await self.github.issueCommentBodies(self.pr) }.contains { Self.trim($0) == Self.trim(group.body) }
             }
             delivered(group.comments.map(\.id), .conversation)
         }
@@ -117,8 +110,8 @@ final class ReviewSender {
         if event != "COMMENT" || !body.isEmpty {
             progress.text = "Odesílám souhrn review…"
             do {
-                try await write { try await self.github.createReview(self.pr, commitId: self.head, event: event, body: body, comments: []) }
-            } catch where Self.isNoAnswer(error) {
+                try await pacer.write { try await self.github.createReview(self.pr, commitId: self.head, event: event, body: body, comments: []) }
+            } catch where GitHubPacer.isNoAnswer(error) {
                 throw GitHubError(status: 0, message: "Komentáře jsou odeslané, ale u souhrnu GitHub neodpověděl. Podívej se na PR, jestli tam je, a případně ho pošli znovu.")
             }
         }
@@ -135,19 +128,19 @@ final class ReviewSender {
         try await markPostedLines(ids)
         let refused = ids.compactMap(open).filter(isRefused)
         guard !refused.isEmpty else { return }
-        let bodies = Set(try await read { try await self.github.issueCommentBodies(self.pr) }.map(Self.trim))
+        let bodies = Set(try await pacer.read { try await self.github.issueCommentBodies(self.pr) }.map(Self.trim))
         for g in Self.conversationComments(for: refused) where bodies.contains(Self.trim(g.body)) {
             delivered(g.comments.map(\.id), .conversation)
         }
     }
 
-    private static func trim(_ s: String) -> String {
+    nonisolated static func trim(_ s: String) -> String {
         s.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func markPostedLines(_ ids: [UUID]) async throws {
         struct Place: Hashable { var path: String; var line: Int; var side: String; var body: String }
-        let onLines = Set(try await read { try await self.github.reviewComments(self.pr) }.compactMap { c in
+        let onLines = Set(try await pacer.read { try await self.github.reviewComments(self.pr) }.compactMap { c in
             (c.line ?? c.original_line).map { Place(path: c.path, line: $0, side: c.side ?? "RIGHT", body: Self.trim(c.body)) }
         })
         delivered(ids.filter { id in
@@ -158,7 +151,7 @@ final class ReviewSender {
     /// Comments in files GitHub does not even list would only be refused one by one.
     private func refuseUnlistedFiles(_ ids: [UUID]) async throws {
         progress.text = "Zjišťuji, které soubory GitHub v PR zobrazuje…"
-        let listed = try await read { try await self.github.changedPaths(self.pr) }
+        let listed = try await pacer.read { try await self.github.changedPaths(self.pr) }
         guard !listed.isEmpty else { return }
         refuse(ids.filter { id in open(id).map { !listed.contains($0.path) } ?? false },
                "GitHub v tomto PR soubor nezobrazuje (limit 3 000 souborů)")
@@ -213,10 +206,10 @@ final class ReviewSender {
             GitHubAPI.ReviewCommentInput(path: $0.path, line: $0.line, side: $0.side, startLine: isStartInDiff($0) ? $0.startLine : nil, body: $0.body)
         }
         do {
-            try await write { try await self.github.createReview(self.pr, commitId: self.head, event: "COMMENT", body: "", comments: input) }
+            try await pacer.write { try await self.github.createReview(self.pr, commitId: self.head, event: "COMMENT", body: "", comments: input) }
             delivered(ids, .line)
             return .accepted
-        } catch let e as GitHubError where e.isPlacementError { return .refused(e.message) } catch where Self.isNoAnswer(error) { return .noAnswer }
+        } catch let e as GitHubError where e.isPlacementError { return .refused(e.message) } catch where GitHubPacer.isNoAnswer(error) { return .noAnswer }
     }
 
     /// Tries comments in a few files spread over the whole list.
@@ -249,29 +242,9 @@ final class ReviewSender {
         }
     }
 
-    /// GitHub cuts requests off after 10 seconds (502 “Server Error”). The request may have been carried out all the same.
-    static func isNoAnswer(_ error: Error) -> Bool {
-        if let e = error as? GitHubError { return [500, 502, 503, 504].contains(e.status) }
-        if let e = error as? URLError { return [.timedOut, .networkConnectionLost].contains(e.code) }
-        return false
-    }
-
     private func checkAfterNoAnswer(attempt: Int, ids: [UUID]) async throws {
-        try await wait(10 * pow(2, Double(max(attempt, 1) - 1)), .noAnswer)
+        try await pacer.wait(10 * pow(2, Double(max(attempt, 1) - 1)), .noAnswer)
         try await markPostedLines(ids)
-    }
-
-    /// A single write that is repeated when GitHub did not answer, unless `arrived` finds it there.
-    private func writeOnce<T>(_ request: () async throws -> T, arrived: () async throws -> Bool) async throws -> T? {
-        var attempt = 0
-        while true {
-            do { return try await write(request) } catch where Self.isNoAnswer(error) {
-                attempt += 1
-                guard attempt < Self.maxUnanswered else { throw error }
-                try await wait(10 * pow(2, Double(attempt - 1)), .noAnswer)
-                if try await arrived() { return nil }
-            }
-        }
     }
 
     // MARK: Bookkeeping
@@ -295,60 +268,19 @@ final class ReviewSender {
         for id in ids { update(id) { $0.refusedAtHead = head; $0.refusalReason = reason } }
     }
 
-    // MARK: Limits
+    // MARK: Texts
 
-    /// Runs one write: spaced from the previous ones, and repeated after a wait when GitHub says it is too much.
-    @discardableResult
-    private func write<T>(_ request: () async throws -> T) async throws -> T {
-        try await retrying {
-            let now = clock.now()
-            writes.removeAll { now.timeIntervalSince($0) >= 3600 }
-            if writes.count >= Self.hourlyWrites {
-                try await wait(3600 - now.timeIntervalSince(writes[0]), .rateLimit)
-            } else if let last = writes.last, now.timeIntervalSince(last) < pause {
-                try await clock.sleep(pause - now.timeIntervalSince(last))
-            }
-            try Task.checkCancellation()
-            writes.append(clock.now())
-            return try await request()
-        }
+    /// A comment on a line outside of the diff names the line itself.
+    nonisolated static func fileComment(_ c: DraftComment, body: String) -> String {
+        let quoted = c.lineText.isEmpty ? "" : "\n```\n\(c.lineText)\n```\n"
+        return "**Řádek \(c.line)** (mimo diff)\(quoted)\n\(body)"
     }
 
-    /// Reading is safe to repeat right away when GitHub did not answer.
-    private func read<T>(_ request: () async throws -> T) async throws -> T {
-        var attempt = 0
-        while true {
-            do { return try await retrying(request) } catch where Self.isNoAnswer(error) {
-                attempt += 1
-                guard attempt < Self.maxUnanswered else { throw error }
-                try await clock.sleep(5 * Double(attempt))
-            }
-        }
+    /// A place in the list under a comment in the PR conversation.
+    nonisolated static func place(_ c: DraftComment) -> String {
+        let range = c.startLine.map { $0 < c.line ? "\($0)-\(c.line)" : "\(c.line)" } ?? "\(c.line)"
+        return "- `\(c.path):\(range)`"
     }
-
-    /// Repeats a request GitHub turned down as one too many, after the wait it asks for.
-    private func retrying<T>(_ request: () async throws -> T) async throws -> T {
-        var waits = 0
-        while true {
-            try Task.checkCancellation()
-            do { return try await request() } catch let e as GitHubError where e.isRateLimit {
-                waits += 1
-                guard waits <= Self.maxWaits else { throw e }
-                pause = min(pause * 2, 10)
-                // At least a minute when GitHub does not say, then longer and longer.
-                try await wait(max(e.retryAfter ?? 0, 60 * pow(2, Double(waits - 1))) + 1, .rateLimit)
-            }
-        }
-    }
-
-    private func wait(_ seconds: TimeInterval, _ reason: WaitReason) async throws {
-        progress.waitingFor = reason
-        progress.waitingUntil = clock.now().addingTimeInterval(seconds)
-        defer { progress.waitingUntil = nil }
-        try await clock.sleep(seconds)
-    }
-
-    // MARK: PR conversation
 
     /// GitHub takes 65 536 characters per comment.
     static let maxBody = 60_000
@@ -365,8 +297,7 @@ final class ReviewSender {
         return order.flatMap { key -> [(body: String, comments: [DraftComment])] in
             var out: [(body: String, comments: [DraftComment])] = []
             for c in groups[key]! {
-                let range = c.startLine.map { $0 < c.line ? "\($0)-\(c.line)" : "\(c.line)" } ?? "\(c.line)"
-                let place = "\n- `\(c.path):\(range)`"
+                let place = "\n" + Self.place(c)
                 if let last = out.indices.last, out[last].body.count + place.count <= maxBody {
                     out[last].body += place; out[last].comments.append(c)
                 } else {

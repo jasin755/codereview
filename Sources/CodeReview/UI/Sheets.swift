@@ -143,9 +143,31 @@ struct SubmitReviewSheet: View {
     var session: ReviewSession
     @State private var body_ = ""
     @State private var event = "COMMENT"
+    /// The list of unsent comments is shown instead of the form, open at this one.
+    @State private var editing: CommentSelection?
+    @State private var showDrafts = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        Group {
+            if showDrafts {
+                MyCommentsView(session: session, selection: editing, closeTitle: "Zpět k odeslání",
+                           close: { showDrafts = false }, closeAll: { dismiss() })
+            } else { main }
+        }
+        .onAppear {
+            body_ = session.state.reviewBody ?? ""
+            event = session.state.reviewEvent ?? "COMMENT"
+        }
+        .onDisappear {
+            if session.sendResult == nil {
+                session.state.reviewBody = body_; session.state.reviewEvent = event
+                session.persist()
+            } else { session.sendResult = nil }
+        }
+    }
+
+    private var main: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Odeslat review").font(.title3.bold())
             if let p = session.sendProgress {
@@ -158,16 +180,6 @@ struct SubmitReviewSheet: View {
         }
         .padding()
         .frame(width: 640)
-        .onAppear {
-            body_ = session.state.reviewBody ?? ""
-            event = session.state.reviewEvent ?? "COMMENT"
-        }
-        .onDisappear {
-            if session.sendResult == nil {
-                session.state.reviewBody = body_; session.state.reviewEvent = event
-                session.persist()
-            } else { session.sendResult = nil }
-        }
     }
 
     // MARK: Form
@@ -183,11 +195,26 @@ struct SubmitReviewSheet: View {
         Text("Co GitHub nedovolí připsat k řádku, pošle se do konverzace PR – jeden komentář pro každý text se seznamem míst."
              + (refused == 0 ? "" : " Zatím je takových \(refused)."))
             .font(.caption).foregroundStyle(.secondary)
+        HStack {
+            Text("Kliknutím komentář otevřeš a upravíš.").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Button { editing = nil; showDrafts = true } label: { Label("Najít a upravit…", systemImage: "magnifyingglass") }
+                .disabled(drafts.isEmpty)
+        }
         List(drafts) { c in
-            VStack(alignment: .leading) {
-                Text("\(c.path):\(c.line)").font(.caption.monospaced()).foregroundStyle(.secondary)
-                Text(c.body).lineLimit(2)
+            Button { editing = .place(c.id); showDrafts = true } label: {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text("\(c.path):\(String(c.line))").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text(c.body).lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "pencil").foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help("Otevřít a upravit")
         }
         .frame(height: 220)
         Text("Souhrnný komentář").font(.headline)
@@ -213,13 +240,13 @@ struct SubmitReviewSheet: View {
                 Button("Poslat zbytek do konverzace PR") {
                     session.startSending(event: event, body: noBody ? "" : body_, conversationOnly: true)
                 }
-                .disabled(event == "REQUEST_CHANGES" && noBody)
+                .disabled(session.isEditingSent || (event == "REQUEST_CHANGES" && noBody))
             }
             Button(session.sendError == nil ? "Odeslat na GitHub" : "Pokračovat v odesílání") {
                 session.startSending(event: event, body: noBody ? "" : body_)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(event == "REQUEST_CHANGES" ? noBody : drafts.isEmpty && event == "COMMENT" && noBody)
+            .disabled(session.isEditingSent || (event == "REQUEST_CHANGES" ? noBody : drafts.isEmpty && event == "COMMENT" && noBody))
         }
     }
 

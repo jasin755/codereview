@@ -71,6 +71,10 @@ struct ReviewView: View {
         .sheet(item: $session.peek) { model in
             PeekSheet(session: session, model: model)
         }
+        .sheet(item: $session.commentsRequest) { req in
+            MyCommentsView(session: session, status: req.status, selection: req.selection,
+                           close: { session.commentsRequest = nil }, closeAll: { session.commentsRequest = nil })
+        }
         .sheet(isPresented: $session.showSubmit) {
             SubmitReviewSheet(session: session)
         }
@@ -89,6 +93,7 @@ struct ReviewView: View {
         .onDisappear {
             // The PR can be opened again with a state of its own, so nothing may go on changing this one.
             session.stopSending()
+            session.stopEditing()
             session.persist(immediately: true)
         }
     }
@@ -155,7 +160,7 @@ struct ReviewView: View {
         ToolbarItemGroup {
             Button { session.refresh() } label: { Image(systemName: "arrow.clockwise") }
                 .help("Stáhnout nové commity a komentáře")
-                .disabled(session.isSending)
+                .disabled(session.isBusyOnGitHub)
             Button { showDescription = true } label: { Image(systemName: "doc.plaintext") }
                 .help("Popis PR")
             Button {
@@ -237,6 +242,12 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 progress
+                // In the sidebar: the toolbar hides what does not fit into its » menu.
+                Button { session.showMyComments() } label: {
+                    Label(myCommentsLabel, systemImage: session.isEditingSent ? "hourglass" : "text.bubble").frame(maxWidth: .infinity)
+                }
+                .help("Vypsat, najít a upravit tvoje komentáře – neodeslané i ty, které už jsou na GitHubu")
+                .disabled(session.state.comments.isEmpty)
                 TextField("Filtr: text, *.swift, Modules/**/*View.swift, !Tests", text: $session.filterText)
                     .textFieldStyle(.roundedBorder)
                     .help("Více výrazů = všechny musí platit. * a ? = glob, ! na začátku = vyloučit.")
@@ -269,6 +280,12 @@ struct SidebarView: View {
             Divider()
             FileTreeView(session: session, rowsVersion: session.rowsVersion, currentFile: session.currentFile)
         }
+    }
+
+    private var myCommentsLabel: String {
+        if let p = session.editProgress { return "Opravuji na GitHubu \(p.done)/\(p.total)" }
+        let drafts = session.draftCount, all = session.state.comments.count
+        return drafts > 0 || all == 0 ? "Neodeslané komentáře (\(drafts))" : "Odeslané komentáře (\(all))"
     }
 
     private var typeFilterLabel: String {
