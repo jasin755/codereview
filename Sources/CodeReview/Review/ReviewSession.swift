@@ -179,6 +179,7 @@ final class ReviewSession {
     var aiStatus = ""
     private let claudeAgent = ClaudeAgent()
     private let copilotAgent = CopilotAgent()
+    @ObservationIgnored private var aiTask: Task<Void, Never>?
     /// PR head the AI's files.tsv / pr.diff were written for; they are rewritten when the PR gets new commits.
     private var aiWorkspaceHead: String?
 
@@ -909,6 +910,10 @@ final class ReviewSession {
             state.aiMessages.append(AIMessage(role: .error, text: provider.missingMessage))
             return
         }
+        startAI(text, provider: provider)
+    }
+
+    func startAI(_ text: String, provider: AIProvider) {
         // A conversation can only be resumed by the CLI that started it.
         let owner = state.aiSessionProvider ?? AIProvider.claude.rawValue
         var resumeId = state.aiSessionId
@@ -926,80 +931,160 @@ final class ReviewSession {
         state.aiMessages.append(AIMessage(role: .user, text: prompt))
         persist()
         aiRunning = true
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let (cwd, ctx) = try await prepareAIWorkspace()
-                // Pin the versions the assistant works with: the PR can be refreshed while it is thinking.
-                let seen = fullFiles.map { (path: $0.path, version: $0.versionKey, kind: self.changeKind($0)) }
-                let head = headSha
-                let request = ClaudeAgent.question(prompt, resuming: resumeId != nil, knownInstructions: state.aiSessionInstructions,
-                                                   knownHead: state.aiSessionHead, head: head)
+        let mentioned = AIReference.find(in: text, current: pr)
+        aiTask = Task { [weak self] in
+            await self?.answer(prompt, mentioned: mentioned, provider: provider, resumeId: resumeId)
+        }
+    }
+
+    /// How many times the assistant may ask for more pull requests before it has to answer with what it has.
+    private static let maxDownloadRounds = 3
+
+    /// Runs the assistant until it answers; in between it can ask for other pull requests and repositories.
+    /// After `cancelAI` the task is cancelled and must not touch the state: another question may already be running.
+    private func answer(_ prompt: String, mentioned: [AIReference], provider: AIProvider, resumeId: String?) async {
+        var resumeId = resumeId
+        do {
+            let (cwd, ctx) = try await prepareAIWorkspace()
+            try Task.checkCancellation()
+            // Pin the versions the assistant works with: the PR can be refreshed while something downloads or it is thinking.
+            let head = headSha
+            let files = fullFiles
+            let seen = files.map { (path: $0.path, version: $0.versionKey, kind: self.changeKind($0)) }
+            let references = ctx.appendingPathComponent("references", isDirectory: true)
+            // Downloads belong to the conversation; a new one starts with fresh data (and the checkouts do not pile up).
+            if resumeId == nil { try? FileManager.default.removeItem(at: references) }
+            var notes = try await download(mentioned, into: references, files: files, head: head)
+            var request = ClaudeAgent.question(prompt, resuming: resumeId != nil, knownInstructions: state.aiSessionInstructions,
+                                               knownHead: state.aiSessionHead, head: head, downloaded: notes)
+            var done = Set(mentioned)
+            var cost = 0.0
+            var usage: (spent: Double, unit: String)?
+            for round in 0... {
                 aiStatus = "\(provider.title) přemýšlí…"
-                var finalText = ""
-                var usageText: String?
-                let handle: (AgentEvent) -> Void = { [weak self] ev in
-                    guard let self else { return }
+                var result = ""
+                for await ev in events(provider: provider, prompt: request, cwd: cwd, contextDir: ctx, sessionId: resumeId) {
+                    try Task.checkCancellation()
                     switch ev {
                     case .sessionStarted(let sid):
-                        self.state.aiSessionId = sid
-                        self.state.aiSessionProvider = provider.rawValue
+                        state.aiSessionId = sid
+                        state.aiSessionProvider = provider.rawValue
                     case .toolUse(let t):
-                        self.aiStatus = t
-                        self.state.aiMessages.append(AIMessage(role: .tool, text: t))
+                        aiStatus = t
+                        state.aiMessages.append(AIMessage(role: .tool, text: t))
                     case .text(let t):
-                        finalText = t
+                        result = t
                     case .usage(let total, let unit):
-                        let spent = max(total - (self.state.aiUsageTotal ?? 0), 0)
-                        self.state.aiUsageTotal = total
-                        usageText = String(format: "%.2f %@", spent, unit)
-                    case .done(let result, let sid, let cost):
+                        usage = ((usage?.spent ?? 0) + max(total - (state.aiUsageTotal ?? 0), 0), unit)
+                        state.aiUsageTotal = total
+                    case .done(let text, let sid, let usd):
+                        if !text.isEmpty { result = text }
+                        cost += usd ?? 0
                         if let sid {
-                            self.state.aiSessionId = sid
-                            self.state.aiSessionProvider = provider.rawValue
+                            state.aiSessionId = sid
+                            state.aiSessionProvider = provider.rawValue
                         }
                         // Only an answered question counts; after a failure the notes are sent again.
-                        self.state.aiSessionInstructions = ClaudeAgent.instructionsVersion
-                        self.state.aiSessionHead = head
-                        let (text, findings) = ClaudeAgent.extractFindings(from: result.isEmpty ? finalText : result)
-                        let triage = FileTriage.extract(from: text)
-                        var msg = AIMessage(role: .assistant, text: triage.clean, findings: findings.isEmpty ? nil : findings)
-                        if let raw = triage.groups {
-                            let (groups, unknown) = FileTriage.resolve(raw, files: seen)
-                            msg.fileGroups = groups.isEmpty ? nil : groups
-                            if unknown > 0 {
-                                msg.text += "\n\n_\(unknown) \(czPlural(unknown, "položka neodpovídá", "položky neodpovídají", "položek neodpovídá")) žádnému souboru PR, vynecháno._"
-                            }
-                        } else if triage.broken {
-                            msg.text += "\n\n_Seznam souborů se nepodařilo přečíst (odpověď byla nejspíš useknutá). Zkus zadání zúžit._"
-                        }
-                        if let cost = cost ?? usageText { msg.text += "\n\n_(\(provider.title) · \(provider.model) · \(cost))_" }
-                        self.state.aiMessages.append(msg)
-                        self.aiRunning = false
-                        self.aiStatus = ""
-                        self.persist()
-                        if msg.findings == nil { self.openFileTriage(msg) } else { self.openBulkReview(msg) }
+                        state.aiSessionInstructions = ClaudeAgent.instructionsVersion
+                        state.aiSessionHead = head
                     case .failed(let e):
-                        self.state.aiMessages.append(AIMessage(role: .error, text: e))
-                        self.aiRunning = false
-                        self.aiStatus = ""
-                        self.persist()
+                        throw GitHubError(status: 0, message: e)
                     }
                 }
-                switch provider {
-                case .claude:
-                    claudeAgent.run(prompt: request, cwd: cwd, contextDir: ctx, sessionId: resumeId,
-                                    token: Secrets.claudeToken ?? "", onEvent: handle)
-                case .copilot:
-                    copilotAgent.run(prompt: request, cwd: cwd, contextDir: ctx, sessionId: resumeId,
-                                     token: Secrets.copilotToken, onEvent: handle)
+                try Task.checkCancellation()
+                if round < Self.maxDownloadRounds, let wanted = AIReference.requested(in: result, current: pr) {
+                    let new = wanted.references.filter { $0 != .pull(pr) && !done.contains($0) }.prefix(AIReference.maxCount)
+                    notes = try await download(Array(new), into: references, files: files, head: head)
+                    notes += wanted.references.filter { !new.contains($0) }.map { r in
+                        r == .pull(pr) ? "\(r.title) is the PR under review" : done.contains(r) ? "\(r.title) was already downloaded (or failed) above"
+                            : "\(r.title) was skipped, at most \(AIReference.maxCount) at once"
+                    }
+                    notes += wanted.unknown.map { "“\($0)” is not a pull request or a repository" }
+                    done.formUnion(new)
+                    resumeId = state.aiSessionId
+                    request = "(The app downloaded what you asked for:\n" + notes.map { "- \($0)" }.joined(separator: "\n")
+                        + "\nThe user did not see your last reply. Now answer their question in full.)"
+                    if round == Self.maxDownloadRounds - 1 { request += "\n(Nothing more can be downloaded for this question.)" }
+                    persist()
+                    continue
                 }
-            } catch {
-                state.aiMessages.append(AIMessage(role: .error, text: error.localizedDescription))
-                aiRunning = false
-                aiStatus = ""
+                let price = cost > 0 ? String(format: "%.2f USD", cost) : usage.map { String(format: "%.2f %@", $0.spent, $0.unit) }
+                show(answer: AIReference.strip(result), seen: seen, price: price, provider: provider)
+                return
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            state.aiMessages.append(AIMessage(role: .error, text: (error as? GitHubError).map { $0.status == 0 ? $0.message : $0.localizedDescription }
+                                                ?? error.localizedDescription))
+            aiRunning = false
+            aiStatus = ""
+            persist()
+        }
+    }
+
+    /// Downloads what the question refers to and says so in the chat. Returns notes for the assistant.
+    private func download(_ wanted: [AIReference], into root: URL, files: [FileDiff], head: String) async throws -> [String] {
+        guard !wanted.isEmpty else { return [] }
+        var changes: [String: String] = [:]
+        for f in files {
+            changes[f.oldPath] = f.status.letter
+            changes[f.newPath] = f.status.letter
+        }
+        let task = aiTask
+        let loader = ReferenceLoader(current: pr, currentHead: head, currentFiles: changes, token: github?.token, root: root) { [weak self] line in
+            Task { @MainActor in if self?.aiRunning == true, task?.isCancelled == false { self?.aiStatus = line } }
+        }
+        var notes: [String] = []
+        for r in wanted {
+            let loaded = await loader.load(r)
+            try Task.checkCancellation()
+            state.aiMessages.append(AIMessage(role: loaded.failed ? .error : .info,
+                                              text: (loaded.failed ? "Nepodařilo se stáhnout " : "Staženo: ") + loaded.summary))
+            notes.append(loaded.note)
+        }
+        return notes
+    }
+
+    /// Events of one run of the CLI, up to its result.
+    private func events(provider: AIProvider, prompt: String, cwd: URL, contextDir: URL, sessionId: String?) -> AsyncStream<AgentEvent> {
+        AsyncStream { stream in
+            let handle: (AgentEvent) -> Void = { ev in
+                stream.yield(ev)
+                switch ev {
+                case .done, .failed: stream.finish()
+                default: break
+                }
+            }
+            switch provider {
+            case .claude:
+                claudeAgent.run(prompt: prompt, cwd: cwd, contextDir: contextDir, sessionId: sessionId,
+                                token: Secrets.claudeToken ?? "", onEvent: handle)
+            case .copilot:
+                copilotAgent.run(prompt: prompt, cwd: cwd, contextDir: contextDir, sessionId: sessionId,
+                                 token: Secrets.copilotToken, onEvent: handle)
             }
         }
+    }
+
+    private func show(answer: String, seen: [(path: String, version: String, kind: ChangeKind)], price: String?, provider: AIProvider) {
+        let (text, findings) = ClaudeAgent.extractFindings(from: answer)
+        let triage = FileTriage.extract(from: text)
+        var msg = AIMessage(role: .assistant, text: triage.clean, findings: findings.isEmpty ? nil : findings)
+        if let raw = triage.groups {
+            let (groups, unknown) = FileTriage.resolve(raw, files: seen)
+            msg.fileGroups = groups.isEmpty ? nil : groups
+            if unknown > 0 {
+                msg.text += "\n\n_\(unknown) \(czPlural(unknown, "položka neodpovídá", "položky neodpovídají", "položek neodpovídá")) žádnému souboru PR, vynecháno._"
+            }
+        } else if triage.broken {
+            msg.text += "\n\n_Seznam souborů se nepodařilo přečíst (odpověď byla nejspíš useknutá). Zkus zadání zúžit._"
+        }
+        if let price { msg.text += "\n\n_(\(provider.title) · \(provider.model) · \(price))_" }
+        state.aiMessages.append(msg)
+        aiRunning = false
+        aiStatus = ""
+        persist()
+        if msg.findings == nil { openFileTriage(msg) } else { openBulkReview(msg) }
     }
 
     // MARK: - Files picked by AI → mark as viewed
@@ -1115,10 +1200,13 @@ final class ReviewSession {
     }
 
     func cancelAI() {
+        aiTask?.cancel()
         claudeAgent.cancel()
         copilotAgent.cancel()
+        if aiRunning { state.aiMessages.append(AIMessage(role: .info, text: "— Zastaveno —")) }
         aiRunning = false
         aiStatus = ""
+        persist()
     }
 
     func resetAI() {

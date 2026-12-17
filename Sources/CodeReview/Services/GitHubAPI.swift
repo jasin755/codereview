@@ -32,6 +32,7 @@ struct PRInfo: Codable {
     var baseRef: String
     var nodeId: String
     var state: String
+    var merged: Bool? = nil
     var additions: Int?
     var deletions: Int?
     var changedFiles: Int?
@@ -62,6 +63,18 @@ struct GHIssueComment: Codable {
     var id: Int
     var body: String?
     var user: GHUser?
+    var created_at: String? = nil
+    var html_url: String? = nil
+}
+
+/// A submitted review: its verdict and summary (line comments are separate).
+struct GHReview: Codable {
+    var id: Int
+    var state: String
+    var body: String?
+    var user: GHUser?
+    var submitted_at: String?
+    var html_url: String?
 }
 
 struct GitHubError: LocalizedError {
@@ -166,36 +179,74 @@ final class GitHubAPI {
             baseRef: base["ref"] as? String ?? "",
             nodeId: j["node_id"] as? String ?? "",
             state: j["state"] as? String ?? "",
+            merged: j["merged"] as? Bool,
             additions: j["additions"] as? Int,
             deletions: j["deletions"] as? Int,
             changedFiles: j["changed_files"] as? Int,
             commits: j["commits"] as? Int)
     }
 
-    /// All review comments (paginated).
-    func reviewComments(_ pr: PRRef) async throws -> [GHReviewComment] {
-        var all: [GHReviewComment] = []
-        var next: String? = "/repos/\(pr.slug)/pulls/\(pr.number)/comments?per_page=100"
+    private func pages<T: Decodable>(_ path: String) async throws -> [T] {
+        var all: [T] = []
+        var next: String? = path
         while let url = next {
             let (d, resp) = try await request("GET", url)
-            all += try JSONDecoder().decode([GHReviewComment].self, from: d)
+            all += try JSONDecoder().decode([T].self, from: d)
             next = Self.nextLink(resp.value(forHTTPHeaderField: "Link"))
         }
         return all
+    }
+
+    /// All review comments (paginated).
+    func reviewComments(_ pr: PRRef) async throws -> [GHReviewComment] {
+        try await pages("/repos/\(pr.slug)/pulls/\(pr.number)/comments?per_page=100")
+    }
+
+    func reviews(_ pr: PRRef) async throws -> [GHReview] {
+        try await pages("/repos/\(pr.slug)/pulls/\(pr.number)/reviews?per_page=100")
+    }
+
+    /// Ids of the comments that start a resolved thread. Only GraphQL knows them.
+    func resolvedComments(_ pr: PRRef) async throws -> Set<Int> {
+        struct Reply: Decodable {
+            struct Root: Decodable { var repository: Repo? }
+            struct Repo: Decodable { var pullRequest: Pull? }
+            struct Pull: Decodable { var reviewThreads: Threads }
+            struct Threads: Decodable { var nodes: [Thread]; var pageInfo: Page }
+            struct Page: Decodable { var hasNextPage: Bool; var endCursor: String? }
+            struct Thread: Decodable { var isResolved: Bool; var comments: Comments }
+            struct Comments: Decodable { var nodes: [Comment] }
+            struct Comment: Decodable { var databaseId: Int? }
+            var data: Root?
+        }
+        let query = """
+        query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+          repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+            reviewThreads(first: 100, after: $after) {
+              nodes { isResolved comments(first: 1) { nodes { databaseId } } }
+              pageInfo { hasNextPage endCursor }
+            } } }
+        }
+        """
+        var ids = Set<Int>()
+        var after: String?
+        repeat {
+            let vars: [String: Any] = ["owner": pr.owner, "repo": pr.repo, "number": pr.number, "after": after ?? NSNull()]
+            let reply = try JSONDecoder().decode(Reply.self, from: try await graphql(query, variables: vars))
+            guard let threads = reply.data?.repository?.pullRequest?.reviewThreads else {
+                throw GitHubError(status: 0, message: "GitHub nevrátil vlákna PR")
+            }
+            for t in threads.nodes where t.isResolved { if let id = t.comments.nodes.first?.databaseId { ids.insert(id) } }
+            after = threads.pageInfo.hasNextPage ? threads.pageInfo.endCursor : nil
+        } while after != nil
+        return ids
     }
 
     func issueCommentBodies(_ pr: PRRef) async throws -> [String] { try await issueComments(pr).compactMap(\.body) }
 
     /// Comments in the PR conversation.
     func issueComments(_ pr: PRRef) async throws -> [GHIssueComment] {
-        var all: [GHIssueComment] = []
-        var next: String? = "/repos/\(pr.slug)/issues/\(pr.number)/comments?per_page=100"
-        while let url = next {
-            let (d, resp) = try await request("GET", url)
-            all += try JSONDecoder().decode([GHIssueComment].self, from: d)
-            next = Self.nextLink(resp.value(forHTTPHeaderField: "Link"))
-        }
-        return all
+        try await pages("/repos/\(pr.slug)/issues/\(pr.number)/comments?per_page=100")
     }
 
     /// Paths of the PR as GitHub lists them – at most 3000.

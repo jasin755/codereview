@@ -74,6 +74,12 @@ token přístup, nebo **jen z vybraných** (přidat jde i cizí veřejný repozi
   Stejně jde projít i odpověď s nálezy (tlačítko v chatu i v okně nálezů), u každého nálezu je navíc přepínač *Viewed*.
   Instrukce si Claude Code ukládá na začátku konverzace; když se s novou verzí aplikace změní, pošlou se s dalším dotazem.
   Soubory se předávají krátkými ID z `files.tsv` (stálá i po nových commitech), celé druhy jako `kind:imports`.
+- **Jiné PR a repozitáře v dotazu (AI)**: zadání typu „tenhle PR řeší připomínky z `https://github.com/o/r/pull/12`, zkontroluj,
+  co se opravilo“ funguje pro každý PR i repozitář, kam má GitHub token přístup. Asistent sám na síť nemůže; odkazovaný PR
+  (adresa, `o/r#12`, `PR #12`) stáhne aplikace ještě před dotazem do `ai/<PR>/references/` – vlákna připomínek s rejstříkem,
+  konverzaci, popis, diff, commity a u stejného repozitáře i rozdíl komentovaných souborů proti otevřenému PR. U cizího
+  repozitáře je navíc checkout. Když asistent potřebuje další, vrátí blok `fetch`, aplikace ho stáhne a konverzace pokračuje
+  (nejvýš třikrát na dotaz). Nová konverzace začíná s čerstvě staženými daty.
 - **Výběr textu v diffu**: tažením přes řádky, dvojklik vybere slovo, trojklik řádek, ⇧-klik výběr rozšíří, `⌘C` kopíruje
   (bez vybraného textu zkopíruje vybrané řádky). Pravým tlačítkem jde výběr nebo symbol pod myší rovnou *vložit do chatu
   s Claudem*. Řádky pod výběrem se zároveň vyberou, takže `c` / `a` fungují na stejném rozsahu.

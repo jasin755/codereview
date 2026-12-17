@@ -82,6 +82,8 @@ final class CopilotAgent {
             ? """
               Reminder: end answers that point at concrete lines with the grouped ```findings JSON block, and never edit files.
               \(FileTriage.promptFormat)
+
+              \(AIReference.promptFormat)
               """
             : ClaudeAgent.systemPrompt
         return "\(instructions)\n\n---\n\n\(prompt)"

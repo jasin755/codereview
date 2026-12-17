@@ -103,6 +103,7 @@ struct AIChatView: View {
             Text("\(AIProvider.current.title) vidí checkout PR, seznam změněných souborů a celý diff. Pamatuje si kontext celé konverzace (i po restartu aplikace).")
             Text("Tip: označ řádky v diffu a zmáčkni **a** – výběr se přiloží jako kontext. Když asistent najde konkrétní místa, otevře se okno pro hromadné komentování.")
             Text("Zkus třeba „Najdi soubory, kde se nezměnilo nic důležitého“ – nabídne je po skupinách k označení jako viewed.")
+            Text("Můžeš odkázat i na jiný PR nebo repozitář: „Řeší tenhle PR připomínky z [adresa PR]?“ – aplikace ho asistentovi stáhne.")
         }
         .font(.callout).foregroundStyle(.secondary)
     }

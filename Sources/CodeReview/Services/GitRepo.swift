@@ -37,7 +37,9 @@ final class GitRepo {
     var baseRef: String { "refs/cr/pr/\(pr.number)/base" }
     var worktreeDir: URL { AppPaths.dir("worktrees", pr.owner, pr.repo).appendingPathComponent("pr-\(pr.number)", isDirectory: true) }
 
-    private var authEnv: [String: String] {
+    private var authEnv: [String: String] { Self.authEnv(token) }
+
+    private static func authEnv(_ token: String?) -> [String: String] {
         guard let token else { return ["GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/usr/bin/true"] }
         let basic = Data("x-access-token:\(token)".utf8).base64EncodedString()
         return [
@@ -85,6 +87,32 @@ final class GitRepo {
         return (head, mb)
     }
 
+    /// Fetches another PR the assistant was asked about, without touching the refs of a review of that PR.
+    /// The base is the commit GitHub recorded: in a merged PR the base branch already contains the head, and it can be deleted.
+    func fetchReference(baseSha: String, baseBranch: String, progress: @escaping (String) -> Void) async throws -> (head: String, mergeBase: String) {
+        try await ensureRepo()
+        let head = "refs/cr/pr/\(pr.number)/reference/head", base = "refs/cr/pr/\(pr.number)/reference/base"
+        let options = ["fetch", "--filter=blob:none", "--no-tags", "--progress", "--force", "origin", "+refs/pull/\(pr.number)/head:\(head)"]
+        do { try await run(options + ["+\(baseSha):\(base)"], progress: progress) }
+        catch { try await run(options + ["+refs/heads/\(baseBranch):\(base)"], progress: progress) }
+        let mergeBase = try await run(["merge-base", base, head]).string.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (try await revParse(head), mergeBase)
+    }
+
+    /// Only the files of one commit, without history, in a repository of its own. Returns the commit.
+    static func shallowCheckout(slug: String, version: String?, at dir: URL, token: String?,
+                                progress: @escaping (String) -> Void) async throws -> String {
+        let git = Shell.which("git") ?? "/usr/bin/git"
+        // Files kept in LFS stay pointers: they would be downloaded from an address the repository chooses.
+        let env = authEnv(token).merging(["GIT_LFS_SKIP_SMUDGE": "1"]) { $1 }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        _ = try await Shell.run(git, ["init", "-q"], cwd: dir)
+        _ = try await Shell.run(git, ["fetch", "--depth", "1", "--no-tags", "--progress", "--force",
+                                      "https://github.com/\(slug).git", version ?? "HEAD"], cwd: dir, env: env, onStderrLine: progress)
+        _ = try await Shell.run(git, ["checkout", "--detach", "--force", "-q", "FETCH_HEAD"], cwd: dir, env: env, onStderrLine: progress)
+        return try await Shell.run(git, ["rev-parse", "HEAD"], cwd: dir).string.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func revParse(_ ref: String) async throws -> String {
         try await run(["rev-parse", ref]).string.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -126,8 +154,8 @@ final class GitRepo {
     }
 
     /// Checked-out working tree of the PR head – the AI agent works inside it.
-    func ensureWorktree(head: String, progress: @escaping (String) -> Void) async throws -> URL {
-        let wt = worktreeDir
+    func ensureWorktree(head: String, at dir: URL? = nil, progress: @escaping (String) -> Void) async throws -> URL {
+        let wt = dir ?? worktreeDir
         if FileManager.default.fileExists(atPath: wt.appendingPathComponent(".git").path) {
             let current = try? await Shell.run(git, ["rev-parse", "HEAD"], cwd: wt, env: authEnv).string
                 .trimmingCharacters(in: .whitespacesAndNewlines)
